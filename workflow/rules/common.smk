@@ -390,6 +390,22 @@ if config.get("ploidy", True) is False:
     )
 
 
+# Removed options: a user config that still sets them keeps working, the keys
+# are dropped with a deprecation warning.
+DEPRECATED_CONFIG_KEYS = {
+    "split_qc_plot": "the per-cell split of the QC counts PDF (rule divide_pdf) was removed",
+    "plottype_consistency": "the SV consistency barplots were removed",
+    "plottype_clustering": "the SV clustering plots (sv_clustering/) were removed",
+}
+for deprecated_key, reason in DEPRECATED_CONFIG_KEYS.items():
+    if deprecated_key in config:
+        config.pop(deprecated_key)
+        logger.warning(
+            f"⚠️  [DEPRECATED] Config key '{deprecated_key}' is ignored: {reason}. "
+            "Remove it from your configuration."
+        )
+
+
 if config["strandscape_labels_path"]:
     folder_location = config["abs_path"].join(
         config["strandscape_labels_path"].split("/")[:-1]
@@ -1086,15 +1102,6 @@ def get_all_plots(wildcards):
     samples = list(dict_cells_nb_per_sample.keys())
 
     # QC Counts section
-    # Create a tmp dictionnary and a corresponding PDF page for each of the cell of the run
-
-    tmp_dict = {
-        s: {i + 1: c for i, c in enumerate(cell_list)}
-        for s, cell_list in cell_per_sample.items()
-    }
-    for s in tmp_dict.keys():
-        tmp_dict[s][0] = "SummaryPage"
-
     l_outputs = list()
 
     tmp_l_divide_count_plots = [
@@ -1108,24 +1115,6 @@ def get_all_plots(wildcards):
         for sample in samples
     ]
     l_outputs.extend([sub_e for e in tmp_l_divide_count_plots for sub_e in e])
-
-    if config["split_qc_plot"] is True:
-        # print("OK")
-
-        tmp_l_divide = [
-            expand(
-                "{folder}/{sample}/plots/counts_{plottype}/{cell}.{i}.pdf",
-                folder=config["data_location"],
-                sample=sample,
-                plottype=["raw"],
-                # plottype=plottype_counts,
-                cell=tmp_dict[sample][i],
-                i=i,
-            )
-            for sample in samples
-            for i in range(dict_cells_nb_per_sample[sample] + 1)
-        ]
-        l_outputs.extend([sub_e for e in tmp_l_divide for sub_e in e])
 
     if config["arbigent"] is True:
         l_outputs.extend(
@@ -1154,45 +1143,7 @@ def get_all_plots(wildcards):
         )
 
     # Always add SV calling and downstream outputs (regardless of ploidy setting)
-    # SV_consistency section
-
-    # l_outputs.extend(
-    #     [
-    #         sub_e
-    #         for e in [
-    #             expand(
-    #                 "{folder}/{sample}/plots/sv_consistency/{method}_filter{filter}.consistency-barplot-{plottype}.pdf",
-    #                 folder=config["data_location"],
-    #                 sample=wildcards.sample,
-    #                 method=method,
-    #                 plottype=config["plottype_consistency"],
-    #                 filter=config["methods"][method]["filter"],
-    #             )
-    #             for method in config["methods"]
-    #         ]
-    #         for sub_e in e
-    #     ]
-    # )
-
     if config["arbigent"] is False:
-        l_outputs.extend(
-            [
-                sub_e
-                for e in [
-                    expand(
-                        "{folder}/{sample}/plots/sv_clustering/{method}-filter{filter}-{plottype}.pdf",
-                        folder=config["data_location"],
-                        sample=wildcards.sample,
-                        method=method,
-                        plottype=config["plottype_clustering"],
-                        filter=config["methods"][method]["filter"],
-                    )
-                    for method in config["methods"]
-                ]
-                for sub_e in e
-            ]
-        )
-
         l_outputs.extend(
             [
                 sub_e

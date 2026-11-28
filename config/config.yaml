@@ -638,20 +638,9 @@ scNOVA_scripts:
 # Plotting options
 # --------------------------------------------------------
 
-# Split / Do not split QC counts plot into single individual images (limit jobs)
-split_qc_plot: False
-
 plottype_counts:
   - "raw"
   - "normalised"
-
-plottype_consistency:
-  - "byaf"
-  - "bypos"
-
-plottype_clustering:
-  - "position"
-  - "chromosome"
 
 scTRIP_multiplot: False
 

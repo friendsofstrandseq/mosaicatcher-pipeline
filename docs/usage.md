@@ -140,7 +140,6 @@ snakemake \
     --config \
     data_location=$YOUR_LOCATION/mosaicatcher_publication_data \
     reference=T2T \
-    split_qc_plot=True \
     ashleys_pipeline=True \
     multistep_normalisation=True \
     multistep_normalisation_for_SV_calling=False hgsvc_based_normalized_counts=True \
@@ -154,7 +153,6 @@ snakemake \
     --config \
     data_location=$YOUR_LOCATION/mosaicatcher_publication_data \
     reference=T2T \
-    split_qc_plot=True \
     ashleys_pipeline=True \
     multistep_normalisation=True \
     multistep_normalisation_for_SV_calling=False hgsvc_based_normalized_counts=True \
