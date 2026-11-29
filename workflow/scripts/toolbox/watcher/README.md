@@ -1,6 +1,6 @@
 # AVITI Run Watcher
 
-Monitors `/g/korbel/STOCKS/Data/Assay/sequencing/` for new AVITI runs, reorganises FASTQs, and launches MosaiCatcher via Snakemake v9 Python API.
+Monitors `/g/korbel/STOCKS/Data/Assay/sequencing/` for new AVITI runs, reorganises FASTQs, and launches MosaiCatcher in-process through Snakemake's command-line front end (see [Profile and Snakemake settings](#profile-and-snakemake-settings)).
 
 ## Quick Start
 
@@ -92,15 +92,38 @@ python watcher.py status
 1. Scans `{watch-dir}/{year}/` for folders matching `YYYY-MM-DD_AV*`
 2. Dual-snapshot stability check (5min gap) to detect run completion
 3. Reorganises FASTQs into `{dest-base}/{run_id}/` via symlinks
-4. Launches pipeline via Snakemake Python API (blocks until SLURM jobs finish)
+4. Launches pipeline via Snakemake's own command-line front end, in-process
+   (blocks until SLURM jobs finish)
 5. Processes runs sequentially; state tracked in SQLite
+
+## Profile and Snakemake settings
+
+The watcher passes the profile to Snakemake's argument parser
+(`snakemake.cli.parse_args` + `args_to_api`, i.e. what `snakemake --profile`
+runs), so every profile key has the same effect as on the command line, in
+every Snakemake version: `rerun-triggers`, `set-resources` expressions and
+units (`runtime: "3*attempt"`, `runtime: "2h"`, `mem: "4GB"`),
+`local-storage-prefix`, `groups`, executor plugin settings (`slurm-*`), ...
+The watcher only adds the pipeline config: the profile's `config` block, then
+the built-in overrides and `--config`, then `data_location` (later ones win;
+on the command line `--config` would replace the profile's block instead).
+Each launch logs the equivalent command line (`Launching Snakemake: ...
+command line: snakemake ...`).
+
+`tests/` checks that the settings are identical to those of that command line
+(run it with the Snakemake environment in use):
+
+```bash
+cd workflow/scripts/toolbox/watcher && python -m unittest discover -s tests -v
+```
 
 ## SLURM load safety
 
 - Submission rate, status-check cadence, `jobs` and `local-cores` come from the
   profile (`max-jobs-per-timespan`, `slurm-init-seconds-before-status-checks`,
   ...). Missing keys fall back to safe values (10 jobs/10 s, 150 jobs, 4 local
-  cores), never to the unlimited API defaults.
+  cores, 4 retries, `--keep-going`, `--rerun-incomplete`), never to the
+  unlimited command-line defaults.
 - Run slots: at most `--max-concurrent-runs` pipelines (default 2) submit to
   SLURM at the same time, counted over every `watch` and `rerun` process of the
   user (flock()ed files in `~/.mosaicatcher-watcher/run_slots/`, released by the

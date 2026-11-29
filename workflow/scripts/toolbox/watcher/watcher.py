@@ -2,7 +2,8 @@
 
 Monitors a sequencing directory for new AVITI runs, detects completion via
 dual-snapshot stability, reorganises FASTQs into pipeline-compatible structure,
-and launches MosaiCatcher via the Snakemake v9 Python API.
+and launches MosaiCatcher in-process through Snakemake's command-line front end
+(the profile is read exactly as by `snakemake --profile`, see config.py).
 
 Usage:
     # Continuous watcher (in screen/tmux):
