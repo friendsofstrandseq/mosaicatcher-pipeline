@@ -49,29 +49,39 @@ foreach my $chrom (sort keys %STARTs) {
 	}
 }
 
+#-- majority vote with a deterministic tie-break.
+# Perl randomises the order of `keys %hash` in each process: sorting the keys on
+# the count alone picked a random winner among equally frequent values, so the
+# consensus SV type/haplotype (and the grouping that compares SV types) changed
+# from run to run. Ties are now broken by the highest summed llr_to_ref of the
+# cells carrying the value, then by the value itself (string order).
+sub majority {
+	my ($values, $llrs) = @_;
+	my (%count_abundance, %llr_sum);
+	for (my $k=0; $k<@$values; $k++) {
+		$count_abundance{$values->[$k]}++;
+		$llr_sum{$values->[$k]} += $llrs->[$k];
+	}
+	my ($main) = sort {
+		$count_abundance{$b} <=> $count_abundance{$a}
+		or ($llr_sum{$b} <=> $llr_sum{$a} || 0)
+		or $a cmp $b
+	} keys %count_abundance;
+	return $main;
+}
+
 #-- define majority SV type (haplotype-independent)
 foreach my $chrom (sort keys %STARTs) {
 	for (my $i=0; $i<@{$STARTs{$chrom}}; $i++) {
-		my (%count_abundance, $main_SV_type);
-		foreach my $callname (@{$SV_TYPEs{$chrom}{$STARTs{$chrom}[$i]}}) {
-			$callname =~ s/_h[12]//;
-			#print STDERR "$callname\n";
-			$count_abundance{$callname}++;
-		}
-		($main_SV_type) = sort {$count_abundance{$b}<=>$count_abundance{$a}} keys %count_abundance;
-		$MAIN_SV_TYPE{$chrom}{$STARTs{$chrom}[$i]} = $main_SV_type;	
+		my @callnames = map { (my $c = $_) =~ s/_h[12]//; $c } @{$SV_TYPEs{$chrom}{$STARTs{$chrom}[$i]}};
+		$MAIN_SV_TYPE{$chrom}{$STARTs{$chrom}[$i]} = &majority(\@callnames, $Llr_to_refs{$chrom}{$STARTs{$chrom}[$i]});
 	}
 }
 
 #-- define majority haplotype
 foreach my $chrom (sort keys %STARTs) {
         for (my $i=0; $i<@{$STARTs{$chrom}}; $i++) {
-                my (%count_abundance, $main_hap);
-                foreach my $hapname (@{$Sv_call_haplotype{$chrom}{$STARTs{$chrom}[$i]}}) {
-                        $count_abundance{$hapname}++;
-                }
-                ($main_hap) = sort {$count_abundance{$b}<=>$count_abundance{$a}} keys %count_abundance;
-                $MAIN_HAP{$chrom}{$STARTs{$chrom}[$i]} = $main_hap;
+                $MAIN_HAP{$chrom}{$STARTs{$chrom}[$i]} = &majority($Sv_call_haplotype{$chrom}{$STARTs{$chrom}[$i]}, $Llr_to_refs{$chrom}{$STARTs{$chrom}[$i]});
         }
 }
 
