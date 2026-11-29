@@ -67,6 +67,7 @@ if config["list_commands"] is True:
 onstart:
     pipeline_aesthetic_start.pipeline_aesthetic_start(config)
     write_version_stamps()
+    provenance_onstart()
     # subprocess.Popen(
     #     "rsync --ignore-existing -avzh config/config.yaml {folder_path}/config".format(
     #         folder_path=config["data_location"]
