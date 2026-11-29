@@ -73,7 +73,7 @@ One line per invocation (`schema_version` 0.1.0). Main fields:
 | `status`, `start`, `jobs_start`, `end`, `duration_s` | `start`: Snakefile parsing; `jobs_start`: `onstart` |
 | `sample`, `samples`, `data_location` | this folder, all samples of the invocation |
 | `agent` | user, host, pid; `slurm_job_id` when Snakemake itself runs in a SLURM job |
-| `pipeline` | `version` (VERSION file), `commit`, `describe`, `tag`, `dirty`, `modified_files`, `branch`, `remote`, `path` |
+| `pipeline` | `version` (VERSION file), `commit`, `describe`, `tag`, `dirty`, `modified_files`, `dirty_ignored_files`, `branch`, `remote`, `path` |
 | `engine` | Snakemake, Python and Snakemake plugin versions |
 | `launcher` | `type` (`snakemake-cli` or `watcher`), `argv`, `cwd`, `profile` |
 | `settings` | effective settings as Snakemake resolved them (CLI, profile or Python API): `configfiles`, `config_overrides` (`--config`), `software_deployment`, `conda_prefix`, `apptainer_prefix`, `apptainer_args`, `executor`, `targets`, `forcerun`, `rerun_triggers`, `keep_going`, `retries`, `cores`, `jobs`, `default_resources` |
@@ -88,6 +88,12 @@ One line per invocation (`schema_version` 0.1.0). Main fields:
 | `slurm` | per rule: SLURM jobs, states, elapsed seconds, core-hours, max RSS (one `sacct`) |
 | `slurm_efficiency_report` | path of the SLURM plugin's efficiency report, when enabled |
 | `cost_s` | time spent by provenance in this invocation |
+
+`pipeline.dirty` is true when a tracked file of the pipeline is modified.
+`modified_files` lists every modified tracked file; those outside the pipeline
+(`.claude/`, `.vscode/`, `.idea/`: editor and assistant settings) are also
+listed in `dirty_ignored_files` and do not make the checkout dirty. Untracked
+files and submodules (`workflow/data`, `.tests`) are not considered.
 
 ## `manifest.json`
 
