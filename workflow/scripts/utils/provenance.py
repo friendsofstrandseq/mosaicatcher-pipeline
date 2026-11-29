@@ -186,6 +186,19 @@ def environment():
     return {"user": getpass.getuser(), "host": socket.getfqdn(), "pid": os.getpid()}
 
 
+# Tracked paths that are not part of the pipeline (editor and assistant
+# settings): modified, they are listed but do not make the checkout dirty.
+DIRTY_IGNORED_PREFIXES = (".claude/", ".vscode/", ".idea/")
+
+
+def affects_pipeline(path):
+    """False for a modified tracked path outside the pipeline. `git status
+    --porcelain` gives renames as "old -> new": both sides must be outside."""
+    return any(
+        not p.strip('"').startswith(DIRTY_IGNORED_PREFIXES) for p in path.split(" -> ")
+    )
+
+
 def git_info(repo_dir):
     """Version-control state of the pipeline code (no write in the repo).
 
@@ -220,12 +233,14 @@ def git_info(repo_dir):
         if status is not None
         else None
     )
-    dirty = bool(modified) if modified is not None else None
+    ignored = [f for f in modified or [] if not affects_pipeline(f)]
+    dirty = len(ignored) < len(modified) if modified is not None else None
     return {
         "commit": commit,
         "describe": describe,
         "dirty": dirty,
         "modified_files": modified,
+        "dirty_ignored_files": ignored if modified is not None else None,
         "tag": tag,
         "branch": run(base + ["rev-parse", "--abbrev-ref", "HEAD"]),
         "remote": run(base + ["config", "--get", "remote.origin.url"]),
