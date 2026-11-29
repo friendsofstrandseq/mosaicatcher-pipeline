@@ -233,7 +233,11 @@ start and end of the run (no extra job):
 | `config/provenance/envs/<hash>.txt` | packages of the host conda environments |
 
 `config/config.yaml` and the configuration section of `config/run_summary.txt`
-are written once and are not refreshed when a later run changes the
-configuration (#143): the effective configuration of each run is the
-`config_file` of its line in `invocations.jsonl`. Format and mapping to
-Workflow Run RO-Crate: [provenance.md](provenance.md).
+show the configuration of the last
+invocation: they are refreshed at the start and end of each run, and on
+"Nothing to be done", when the configuration changed (no job is rerun). A
+header gives its `config_sha256` and points to `config/provenance/`; the
+configuration of every earlier invocation is the `config_file` of its line in
+`invocations.jsonl`. With `provenance=False` they are written once, by their
+rules. Format and mapping to Workflow Run RO-Crate:
+[provenance.md](provenance.md).
