@@ -379,8 +379,10 @@ def provenance_end(status):
         if workflow.executor_plugin is not None and slurm_run_id:
             es = getattr(workflow, "executor_settings", None)
             if getattr(es, "efficiency_report", False):
-                base["slurm_efficiency_report"] = str(
-                    getattr(es, "efficiency_report_path", None) or ""
+                # The plugin writes efficiency_report_<run id>.csv in this directory.
+                base["slurm_efficiency_report"] = os.path.join(
+                    str(getattr(es, "efficiency_report_path", None) or "."),
+                    "efficiency_report_{}.csv".format(slurm_run_id),
                 )
         t_sacct = time.monotonic() - t
         for d in _prov_sample_dirs():
