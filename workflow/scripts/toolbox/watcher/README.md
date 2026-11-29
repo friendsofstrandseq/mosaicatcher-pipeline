@@ -101,6 +101,13 @@ python watcher.py status
 - Run statuses: `detected` → `stable` → `reorganized` → `running` → `completed` | `failed`
 - Crash recovery: stale `running` runs are retried on restart
 
+## Provenance
+
+Each launch is recorded by the pipeline in `<data_location>/<sample>/config/provenance/`
+(`docs/provenance.md`). With the Python API Snakemake sees no command line, so the
+watcher exports `MOSAICATCHER_LAUNCHER=watcher` and `MOSAICATCHER_PROFILE=<profile path>`;
+the effective settings (config, deployment, executor) are read from Snakemake itself.
+
 ## Heartbeat Alerts
 
 `heartbeat_monitor.py` is a standalone script (stdlib-only) that emails `thomas.weber@embl.de` with `[MosaiCatcher Watcher]` in the subject if the watcher's heartbeat file is older than 3h. A single state file (`~/.mosaicatcher-watcher/last_alert_date`) caps it to one email per day.

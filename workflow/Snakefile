@@ -25,6 +25,7 @@ containerized: docker_container
 # Load common utilities first (needed by other rules)
 include: "rules/common.smk"
 include: "rules/version_stamp.smk"
+include: "rules/provenance.smk"
 
 
 if config["ashleys_pipeline"] is True:
@@ -99,10 +100,15 @@ if config["list_commands"] is False:
             input:
                 get_final_output(),
 
+
+onsuccess:
+    provenance_end("success")
     if config["email"]:
+        onsuccess_fct(log)
 
-        onsuccess:
-            onsuccess_fct(log)
 
-        onerror:
-            onerror_fct(log)
+
+onerror:
+    provenance_end("error")
+    if config["email"]:
+        onerror_fct(log)
