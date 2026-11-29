@@ -83,6 +83,9 @@ s <- c[not.na]
 s$GC_bin <- cut(s$`GC%`, breaks = c(quantile(s$`GC%`, probs = seq(0, 1, by = 1 / 10))), labels = seq(1, 10, by = 1), include.lowest = TRUE)
 
 subsample <- data.frame()
+# fixed seed: the lowess fit (and so every corrected count) depends on which
+# bins are drawn; without it two identical runs give different counts
+set.seed(1)
 for (i in seq(10)) {
   sbin <- s[s$GC_bin == i]
   m <- min(dim(sbin)[1], n_subsample)
