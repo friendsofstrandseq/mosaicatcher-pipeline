@@ -252,7 +252,25 @@ def _prov_record_for(sample_dir, base):
         rec["config_changes"] = {}
     rec["conda_envs"] = _prov_conda_envs(sample_dir)
     rec["version_stamp"] = _prov_version_stamp(sample_dir)
+    _prov_refresh_config_snapshots(sample_dir, rec)
     return rec
+
+
+def _prov_refresh_config_snapshots(sample_dir, rec):
+    """config/config.yaml and the config section of run_summary.txt show the
+    config of the last invocation (#143). Called at onstart, at the end of the
+    run (files created by this run get their header) and on "Nothing to be
+    done" (a config change that reruns no job)."""
+    try:
+        _prov.refresh_config_snapshots(
+            sample_dir,
+            config,
+            configfile_location,
+            rec["config_sha256"],
+            rec["config_file"],
+        )
+    except Exception:
+        _prov_warn("refresh of the saved config in {}".format(sample_dir))
 
 
 def _prov_version_stamp(sample_dir):
@@ -358,6 +376,7 @@ def _prov_end_sample(d, base, status, jobs, slurm_usage, t, t_sacct):
     rec["cost_s"]["end"] = round(time.monotonic() - t, 3)
     _prov.append_line(os.path.join(_prov.provenance_dir(d), _prov.INVOCATIONS), rec)
     _prov.clear_running(d, base["invocation_id"])
+    _prov_refresh_config_snapshots(d, rec)
     _prov_write_manifest(d, rec)
 
 

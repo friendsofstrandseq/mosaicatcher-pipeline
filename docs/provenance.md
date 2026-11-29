@@ -15,6 +15,16 @@ It complements `config/pipeline_version` (version stamp, one version per folder)
 with the full history. The data stays with the results, never in the pipeline
 code directory.
 
+The config snapshots that rules write once, `config/config.yaml` and the
+configuration section of `config/run_summary.txt`, are refreshed by the same
+handlers (at `onstart`, at the end, and on "Nothing to be done") when the
+configuration changed, so that they always show the configuration of the last
+invocation (#143). Their content is the one their rule writes, after a header
+with the `config_sha256` and the archived copy. Only existing files are
+rewritten. Their only consumer, `final_results`, takes them as `ancient()`, so
+no job is rerun. (`config/config_ashleys.yaml` is not refreshed: it is also an
+input of the ashleys publishdir copy.)
+
 Disable with `--config provenance=False`.
 
 ## When it is written

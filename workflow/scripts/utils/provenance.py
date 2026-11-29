@@ -445,6 +445,82 @@ def archive_config(sample_dir, config, sha):
     return rel
 
 
+# Config snapshots written once by rules (save_config, config_run_summary):
+# refreshed at each invocation so that they show the configuration of the last
+# one (#143). Their only consumer, final_results, takes them as ancient().
+SAVED_CONFIGS = [os.path.join("config", "config.yaml")]
+RUN_SUMMARY = os.path.join("config", "run_summary.txt")
+RUN_SUMMARY_CONFIG_TITLE = "==============YAML configuration used=============="
+
+
+def _snapshot_header(sha, archived_rel):
+    return (
+        "# Effective configuration of the last Snakemake invocation on this folder,\n"
+        "# refreshed at each invocation.\n"
+        "# config_sha256: {}\n"
+        "# Archived copy: {}\n"
+        "# Every invocation: {} (config_file, config_changes)\n"
+    ).format(sha, archived_rel, os.path.join(PROVENANCE_DIR, INVOCATIONS))
+
+
+def _rewrite_if_changed(path, text):
+    try:
+        with open(path) as f:
+            if f.read() == text:
+                return False
+    except OSError:
+        return False
+    write_atomic(path, text)
+    return True
+
+
+def refresh_config_snapshots(sample_dir, config, defaults_file, sha, archived_rel):
+    """Rewrite config/config.yaml and the configuration section of
+    config/run_summary.txt with this invocation's config.
+
+    Same content as the rules that create them (dump_config.py: the default
+    config file updated with the effective config; run_summary.py: the
+    effective config), with a header pointing to config/provenance/. Only files
+    that exist are refreshed (a missing one is created by its rule), and only
+    when their content changes. Their only consumer (final_results) takes them
+    as ancient(): rewriting them never triggers a rerun. Returns the refreshed
+    paths.
+    """
+    header = _snapshot_header(sha, archived_rel)
+    refreshed = []
+    merged = None
+    for rel in SAVED_CONFIGS:
+        path = os.path.join(sample_dir, rel)
+        if not os.path.exists(path):
+            continue
+        if merged is None:
+            try:
+                with open(defaults_file) as f:
+                    merged = yaml.safe_load(f) or {}
+            except (OSError, yaml.YAMLError):
+                merged = {}
+            merged.update(config)
+        if _rewrite_if_changed(path, header + yaml.dump(merged)):
+            refreshed.append(rel)
+    path = os.path.join(sample_dir, RUN_SUMMARY)
+    try:
+        with open(path) as f:
+            summary = f.read()
+    except OSError:
+        summary = ""
+    pos = summary.find(RUN_SUMMARY_CONFIG_TITLE)
+    if pos >= 0:
+        text = (
+            summary[: pos + len(RUN_SUMMARY_CONFIG_TITLE)]
+            + "\n\n"
+            + header
+            + yaml.dump(config)
+        )
+        if _rewrite_if_changed(path, text):
+            refreshed.append(RUN_SUMMARY)
+    return refreshed
+
+
 def load_archived_config(sample_dir, rel):
     try:
         with open(os.path.join(sample_dir, rel)) as f:

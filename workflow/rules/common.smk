@@ -1284,24 +1284,20 @@ def get_all_plots(wildcards):
             ),
         )
 
-    # Config section
+    # Config and run summary sections. ancient(): the provenance handlers
+    # rewrite them when the configuration changes (#143), which must not rerun
+    # this rule.
 
     l_outputs.extend(
-        expand(
-            "{folder}/{sample}/config/config.yaml",
+        ancient(f)
+        for f in expand(
+            [
+                "{folder}/{sample}/config/config.yaml",
+                "{folder}/{sample}/config/run_summary.txt",
+            ],
             folder=config["data_location"],
             sample=wildcards.sample,
-        ),
-    )
-
-    # Run summary section
-
-    l_outputs.extend(
-        expand(
-            "{folder}/{sample}/config/run_summary.txt",
-            folder=config["data_location"],
-            sample=wildcards.sample,
-        ),
+        )
     )
 
     # from pprint import pprint
