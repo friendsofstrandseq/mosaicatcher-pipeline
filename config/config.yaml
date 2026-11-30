@@ -538,7 +538,11 @@ multistep_normalisation_options:
   # WARNING: "legacy" is deprecated and kept only to compare outputs: its GC
   # correction amplifies the GC bias instead of correcting it (issue #140).
   method: strandtools
-  min_reads_bin: 5
+  # Bins below this count are left out of the GC fit (all bins are corrected).
+  # Keep it low: at low coverage, dropping the low-count bins biases the fit and
+  # leaves half of the GC bias (5 on a plate at ~6 reads/bin: residual GC
+  # amplitude 0.97 log2 instead of 0.13 with 1).
+  min_reads_bin: 1
   n_subsample: 1000
   min_reads_cell: 100000
   # Seed for the random subsample of the GC fit (strandtools only)
