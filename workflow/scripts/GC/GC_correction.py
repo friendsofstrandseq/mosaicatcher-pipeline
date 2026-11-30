@@ -38,6 +38,13 @@ if not gc_cols:
 gc = gc.rename(columns={gc_cols[0]: "GC%"})
 
 # The per-GC-decile subsample is random: seed it so reruns give the same output.
+# The seed alone is not enough: DataFrame.sample() draws rows by position, and the
+# row order of the input depends on the order in which cells were listed upstream
+# (it differs between runs). Draw from a fully ordered table, then give the rows
+# back in input order so the output layout does not change.
+keys = ["chrom", "start", "cell"]
+input_order = counts[keys].copy()
+counts = counts.sort_values(keys, kind="mergesort").reset_index(drop=True)
 np.random.seed(snakemake.params.seed)
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -54,5 +61,8 @@ with tempfile.TemporaryDirectory() as tmp:
 plt.gcf().savefig(snakemake.output.plot, dpi=150, bbox_inches="tight")
 plt.close("all")
 
+norm["cell"] = norm["cell"].astype(str)
+norm = input_order.merge(norm, on=keys, how="left", validate="one_to_one")
+norm = norm[["chrom", "start", "end", "sample", "cell", "w", "c", "tot_count", "class"]]
 norm.to_csv(snakemake.output.counts_scaled_gc, index=False)
 print(f"GC correction done: {len(norm)} bins, {norm['cell'].nunique()} cells")
