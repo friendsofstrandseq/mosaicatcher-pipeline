@@ -68,6 +68,10 @@ counts$tot_count <- counts$c + counts$w
 
 
 counts <- merge(counts, GC_matrix[, c("chrom", "start", "GC%")], by = c("chrom", "start"), all.x = T)
+# merge() orders by (chrom, start) only; within a bin the cells keep the order
+# of the input file, which varies between runs. Order fully so the seeded
+# subsample below draws the same bins every time.
+data.table::setorder(counts, chrom, start, cell)
 
 # filter data for subsampling
 c <- counts[counts$tot_count >= min_reads]
