@@ -45,6 +45,13 @@ EXCLUDED_PLATE_NAME_RE = re.compile(r"(?i:smart|scil3|ampli|rna-?seq)|PTA")
 # "gRNA-20 bases"...). Strand-seq comes as "Strand-Seq" or "De Novo-Seq".
 EXCLUDED_APPLICATION_RE = re.compile(r"(?i)ampli|rna|smart|pta|scil")
 
+# Mouse plates (KPC/CKP PDAC models and organoids, the PDAC652L line). The
+# pipeline takes one reference per invocation, so these are run separately.
+# KPC is case-sensitive: "SalkPC37" (human IMR90, Salk) must not match.
+DEFAULT_MOUSE_PLATE_PATTERN = r"(?i:pdac|ckp|mouse|murine|organoid|652l)|KPC"
+DEFAULT_REFERENCE = "hg38"
+DEFAULT_MOUSE_REFERENCE = "mm39"
+
 DEFAULT_MIN_LIBS_PER_PLATE = 16
 DEFAULT_MODULO = 96
 
@@ -227,13 +234,20 @@ class RunPlan:
     excluded: dict[str, str]
     paired_end: bool
     modulo_errors: list[str]
+    references: dict[str, str] = field(default_factory=dict)  # kept plate -> reference
 
     @property
     def modulo_ok(self) -> bool:
         return not self.modulo_errors
 
+    def reference_groups(self) -> dict[str, list[str]]:
+        """Kept plates grouped by reference, in plate order."""
+        return group_by_reference(self.kept, self.references)
+
     def summary(self) -> str:
-        kept = ", ".join(self.kept) or "-"
+        kept = ", ".join(
+            f"{p} [{self.references[p]}]" if p in self.references else p for p in self.kept
+        ) or "-"
         excl = "; ".join(f"{p}: {r}" for p, r in sorted(self.excluded.items())) or "-"
         return f"kept=[{kept}] excluded=[{excl}]"
 
@@ -243,6 +257,7 @@ class RunPlan:
                 "kept": self.kept,
                 "excluded": self.excluded,
                 "paired_end": self.paired_end,
+                "references": self.references,
                 "libs": {p: s.n_libs for p, s in sorted(self.plates.items())},
             }
         )
@@ -260,10 +275,31 @@ def exclusion_reason(plate: str, stats: PlateStats, min_libs: int) -> str | None
     return None
 
 
+def plate_reference(
+    plate: str,
+    default_reference: str = DEFAULT_REFERENCE,
+    mouse_reference: str = DEFAULT_MOUSE_REFERENCE,
+    mouse_pattern: str | None = DEFAULT_MOUSE_PLATE_PATTERN,
+) -> str:
+    if mouse_pattern and re.search(mouse_pattern, plate):
+        return mouse_reference
+    return default_reference
+
+
+def group_by_reference(plates: list[str], references: dict[str, str]) -> dict[str, list[str]]:
+    groups: dict[str, list[str]] = {}
+    for p in plates:
+        groups.setdefault(references[p], []).append(p)
+    return groups
+
+
 def classify_run(
     info: RunInfo,
     min_libs: int = DEFAULT_MIN_LIBS_PER_PLATE,
     default_modulo: int = DEFAULT_MODULO,
+    default_reference: str = DEFAULT_REFERENCE,
+    mouse_reference: str = DEFAULT_MOUSE_REFERENCE,
+    mouse_pattern: str | None = DEFAULT_MOUSE_PLATE_PATTERN,
 ) -> RunPlan:
     plates = list_plates(info)
     kept, excluded = [], {}
@@ -287,6 +323,10 @@ def classify_run(
             if s.n_files % default_modulo != 0
         ]
 
+    references = {
+        p: plate_reference(p, default_reference, mouse_reference, mouse_pattern) for p in kept
+    }
+
     return RunPlan(
         platform=info.platform,
         plates=plates,
@@ -294,15 +334,27 @@ def classify_run(
         excluded=excluded,
         paired_end=paired_end,
         modulo_errors=modulo_errors,
+        references=references,
     )
 
 
-def run_overrides(plan: RunPlan, info: RunInfo) -> dict:
-    """Pipeline config overrides for this run (merged on top of config_overrides)."""
+def run_overrides(
+    plan: RunPlan,
+    info: RunInfo,
+    plates: list[str] | None = None,
+    reference: str | None = None,
+) -> dict:
+    """Pipeline config overrides for one pipeline invocation of this run.
+
+    plates/reference select one reference group (see run_override_groups);
+    by default all kept plates and no reference override.
+    """
     overrides = {
-        "samples_to_process": list(plan.kept),
+        "samples_to_process": list(plan.kept if plates is None else plates),
         "paired_end": plan.paired_end,
     }
+    if reference is not None:
+        overrides["reference"] = reference
     if info.platform == ILLUMINA:
         # Native genecore mode: the pipeline reads FASTQs from
         # {genecore_prefix}/{genecore_date_folder} and writes to
@@ -315,3 +367,12 @@ def run_overrides(plan: RunPlan, info: RunInfo) -> dict:
             }
         )
     return overrides
+
+
+def run_override_groups(plan: RunPlan, info: RunInfo) -> list[dict]:
+    """One overrides dict per reference: human plates and mouse plates of a run
+    are processed by separate pipeline invocations on the same data_location."""
+    return [
+        run_overrides(plan, info, plates=plates, reference=ref)
+        for ref, plates in plan.reference_groups().items()
+    ]

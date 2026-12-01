@@ -35,8 +35,10 @@ from config import PipelineConfig
 from runs import (
     ILLUMINA,
     RunInfo,
-    classify_run,
     detect_platform,
+    group_by_reference,
+    plate_reference,
+    run_override_groups,
     run_overrides,
 )
 
@@ -201,6 +203,15 @@ def dest_state(dest: Path) -> str:
     return "partial"
 
 
+def _dest_samples(dest: Path) -> list[str]:
+    """Sample folders of a destination run folder."""
+    return sorted(
+        d.name
+        for d in Path(dest).iterdir()
+        if d.is_dir() and d.name not in _NON_SAMPLE_DEST_DIRS and not d.name.startswith(".")
+    )
+
+
 def find_run_source(config: PipelineConfig, run_id: str) -> RunInfo | None:
     """Locate the sequencing folder of a run_id under watch_dir/{years}."""
     for year in reversed(config.years_to_scan()):
@@ -304,6 +315,7 @@ class RunWatcher:
                 "platform": info.platform,
                 "action": action,
                 "kept": list(plan.kept) if plan else [],
+                "references": dict(plan.references) if plan else {},
                 "excluded": dict(plan.excluded) if plan else {},
                 "paired_end": plan.paired_end if plan and plan.kept else None,
                 "detail": detail,
@@ -479,8 +491,16 @@ class RunWatcher:
 
     # --- Pipeline launch ----------------------------------------------------
 
-    def launch_pipeline(self, info: RunInfo, dest: Path, overrides: dict | None = None) -> bool:
-        """Launch MosaiCatcher via Snakemake Python API."""
+    def launch_pipeline(
+        self, info: RunInfo, dest: Path, override_groups: list[dict] | None = None
+    ) -> bool:
+        """Launch MosaiCatcher via Snakemake Python API.
+
+        One invocation per overrides dict (one per reference: human and mouse
+        plates of a run share the data_location but not the reference). All
+        groups are attempted; the run fails if any of them fails.
+        """
+        override_groups = override_groups or [{}]
         mc_version = "unknown"
         smk_version = "unknown"
         try:
@@ -498,20 +518,28 @@ class RunWatcher:
             info.run_id, "running",
             mosaicatcher_version=mc_version, snakemake_version=smk_version,
         )
-        logger.info(
-            "Pipeline launch: run=%s, platform=%s, mosaicatcher=%s, snakemake=%s, overrides=%s",
-            info.run_id, info.platform, mc_version, smk_version, overrides,
-        )
-
-        try:
-            self.config.execute_pipeline(
-                data_location=str(dest), dry_run=self.dry_run, run_overrides=overrides,
+        errors = []
+        for overrides in override_groups:
+            ref = overrides.get("reference", "default")
+            logger.info(
+                "Pipeline launch: run=%s, platform=%s, reference=%s, mosaicatcher=%s, "
+                "snakemake=%s, overrides=%s",
+                info.run_id, info.platform, ref, mc_version, smk_version, overrides,
             )
-        except Exception as e:
-            logger.exception("Pipeline failed for %s", info.run_id)
+            try:
+                self.config.execute_pipeline(
+                    data_location=str(dest), dry_run=self.dry_run, run_overrides=overrides,
+                )
+            except Exception as e:
+                logger.exception("Pipeline failed for %s (reference %s)", info.run_id, ref)
+                errors.append(f"[{ref}] {e}" if len(override_groups) > 1 else str(e))
+
+        if errors:
             row = self.db.get(info.run_id)
             retry_count = (row["retry_count"] if row else 0) + 1
-            self._set_status(info.run_id, "failed", error=str(e), retry_count=retry_count)
+            self._set_status(
+                info.run_id, "failed", error=" | ".join(errors), retry_count=retry_count
+            )
             return False
 
         completed_at = _now()
@@ -532,11 +560,7 @@ class RunWatcher:
         self.db.insert(info, "detected", snapshot=snap_json)
         self._set_status(info.run_id, "stable")
 
-        plan = classify_run(
-            info,
-            min_libs=self.config.min_libs_per_plate,
-            default_modulo=self.config.default_modulo(),
-        )
+        plan = self.config.classify(info)
         logger.info("Run %s (%s): %s", info.run_id, info.platform, plan.summary())
 
         if not plan.kept:
@@ -567,7 +591,7 @@ class RunWatcher:
 
         self._set_status(info.run_id, "reorganized", dest_path=str(dest))
 
-        ok = self.launch_pipeline(info, dest, overrides=run_overrides(plan, info))
+        ok = self.launch_pipeline(info, dest, override_groups=run_override_groups(plan, info))
         row = self.db.get(info.run_id)
         self._record(
             info, "process", plan,
@@ -649,7 +673,8 @@ class RunWatcher:
             pe = "" if r["paired_end"] is None else ("  paired-end" if r["paired_end"] else "  SINGLE-END")
             lines.append(f"{r['run_id']:<28} {r['platform']:<9} {r['action'].upper():<12}{pe}  {r['detail']}")
             for p in r["kept"]:
-                lines.append(f"    + {p}")
+                ref = r["references"].get(p)
+                lines.append(f"    + {p}" + (f"  [{ref}]" if ref else ""))
             for p, reason in sorted(r["excluded"].items()):
                 lines.append(f"    - {p}  ({reason})")
         return "\n".join(lines)
@@ -742,6 +767,8 @@ def watch(
     dest_base: Annotated[Path, typer.Option(help="Destination base for pipeline outputs.")] = _defaults.dest_base,
     since_year: Annotated[int, typer.Option(help="First year folder to scan (all years up to the current one are scanned).")] = _defaults.since_year,
     min_libs_per_plate: Annotated[int, typer.Option(help="Plates with fewer libraries are not processed.")] = _defaults.min_libs_per_plate,
+    mouse_plate_pattern: Annotated[str, typer.Option(help="Regex of mouse plate names, run with --mouse-reference ('' to disable).")] = _defaults.mouse_plate_pattern,
+    mouse_reference: Annotated[str, typer.Option(help="Reference for mouse plates.")] = _defaults.mouse_reference,
     poll_interval: Annotated[int, typer.Option(help="Seconds between scan cycles.")] = _defaults.poll_interval,
     state_db: Annotated[Path, typer.Option(help="SQLite state database path.")] = _defaults.state_db,
     config: Annotated[Optional[list[str]], typer.Option(help="Pipeline config override KEY=VALUE (repeatable).")] = None,
@@ -755,6 +782,8 @@ def watch(
         dest_base=dest_base,
         since_year=since_year,
         min_libs_per_plate=min_libs_per_plate,
+        mouse_plate_pattern=mouse_plate_pattern,
+        mouse_reference=mouse_reference,
         poll_interval=poll_interval,
         state_db=state_db,
     )
@@ -783,6 +812,8 @@ def rerun(
     watch_dir: Annotated[Path, typer.Option(help="Sequencing directory (to find the run's source).")] = _defaults.watch_dir,
     since_year: Annotated[int, typer.Option(help="First year folder searched for the run's source.")] = _defaults.since_year,
     min_libs_per_plate: Annotated[int, typer.Option(help="Plates with fewer libraries are not processed.")] = _defaults.min_libs_per_plate,
+    mouse_plate_pattern: Annotated[str, typer.Option(help="Regex of mouse plate names, run with --mouse-reference ('' to disable).")] = _defaults.mouse_plate_pattern,
+    mouse_reference: Annotated[str, typer.Option(help="Reference for mouse plates.")] = _defaults.mouse_reference,
     state_db: Annotated[Path, typer.Option(help="SQLite state database path.")] = _defaults.state_db,
     samples: Annotated[Optional[list[str]], typer.Option(help="Samples to process (repeatable).")] = None,
     exclude_samples: Annotated[Optional[list[str]], typer.Option(help="Samples to exclude (repeatable).")] = None,
@@ -794,7 +825,9 @@ def rerun(
 
     The run's source folder is looked up (DB, then watch_dir) to set the same
     overrides as the watcher: genecore mode for Illumina, paired_end=False for
-    single-end runs, non-Strand-seq plates left out. --config wins over them.
+    single-end runs, non-Strand-seq plates left out, mouse plates run with
+    --mouse-reference in a separate invocation. --config wins over them; an
+    explicit --config reference=... runs all selected samples with it.
     On success of a full rerun (no --samples/--exclude-samples) of a run known
     to the DB, the run is marked completed and .watcher_complete is written.
 
@@ -817,6 +850,8 @@ def rerun(
         watch_dir=watch_dir,
         since_year=since_year,
         min_libs_per_plate=min_libs_per_plate,
+        mouse_plate_pattern=mouse_plate_pattern,
+        mouse_reference=mouse_reference,
         state_db=state_db,
     )
 
@@ -836,7 +871,8 @@ def rerun(
     db = StateDB(pipeline_config.state_db)
     row = db.get(run_id)
 
-    overrides: dict = {}
+    base: dict = {}
+    selected: list[str] | None = None  # None: no sample restriction
     if auto:
         info = None
         if row is not None and Path(row["source_path"]).is_dir():
@@ -846,48 +882,60 @@ def rerun(
         if info is None:
             logger.warning("Source folder of %s not found — no automatic overrides", run_id)
         else:
-            plan = classify_run(
-                info,
-                min_libs=pipeline_config.min_libs_per_plate,
-                default_modulo=pipeline_config.default_modulo(),
-            )
+            plan = pipeline_config.classify(info)
             logger.info("Run %s (%s, %s): %s", run_id, info.platform, info.source_path, plan.summary())
-            overrides = run_overrides(plan, info)
-            if info.platform != ILLUMINA:
+            base = run_overrides(plan, info)
+            del base["samples_to_process"]
+            if info.platform == ILLUMINA:
+                selected = list(plan.kept)
+            else:
                 # AVITI destinations may hold hand-renamed sample folders: select from
                 # what is on disk, leaving out the plates classified as non-Strand-seq.
-                on_disk = sorted(
-                    d.name for d in data_path.iterdir()
-                    if d.is_dir() and d.name not in _NON_SAMPLE_DEST_DIRS and not d.name.startswith(".")
-                )
-                selected = [s for s in on_disk if s not in plan.excluded]
-                overrides["samples_to_process"] = [] if selected == on_disk else selected
+                selected = [s for s in _dest_samples(data_path) if s not in plan.excluded]
 
-    overrides.update(_parse_config_items(config))
+    cli = _parse_config_items(config)
 
     if samples:
-        overrides["samples_to_process"] = list(samples)
+        selected = list(samples)
     if exclude_samples:
-        all_samples = [
-            d.name for d in data_path.iterdir()
-            if d.is_dir() and d.name not in _NON_SAMPLE_DEST_DIRS and not d.name.startswith(".")
-        ]
-        filtered = [s for s in all_samples if s not in set(exclude_samples)]
-        if not filtered:
+        all_samples = _dest_samples(data_path)
+        selected = [s for s in all_samples if s not in set(exclude_samples)]
+        if not selected:
             typer.echo("No samples left after exclusion.", err=True)
             raise typer.Exit(1)
-        logger.info("Excluding %s — processing %d/%d samples", exclude_samples, len(filtered), len(all_samples))
-        overrides["samples_to_process"] = filtered
+        logger.info("Excluding %s — processing %d/%d samples", exclude_samples, len(selected), len(all_samples))
 
-    logger.info("Rerun triggered: run_id=%s, data_location=%s, overrides=%s", run_id, data_path, overrides)
+    # One pipeline invocation per reference (human / mouse plates), unless the
+    # reference is given explicitly with --config reference=...
+    if "reference" in cli or not selected:
+        groups = [{**base, "samples_to_process": selected or [], **cli}]
+    else:
+        refs = {
+            s: plate_reference(
+                s,
+                default_reference=pipeline_config.config_overrides.get("reference", "hg38"),
+                mouse_reference=pipeline_config.mouse_reference,
+                mouse_pattern=pipeline_config.mouse_plate_pattern or None,
+            )
+            for s in selected
+        }
+        groups = [
+            {**base, "reference": ref, "samples_to_process": plates, **cli}
+            for ref, plates in group_by_reference(selected, refs).items()
+        ]
 
-    try:
-        pipeline_config.execute_pipeline(
-            data_location=str(data_path), dry_run=dry_run, nolock=nolock, run_overrides=overrides,
-        )
-    except Exception as e:
-        logger.exception("Rerun failed for %s", run_id)
-        typer.echo(f"Failed: {run_id} — {e}", err=True)
+    errors = []
+    for overrides in groups:
+        logger.info("Rerun triggered: run_id=%s, data_location=%s, overrides=%s", run_id, data_path, overrides)
+        try:
+            pipeline_config.execute_pipeline(
+                data_location=str(data_path), dry_run=dry_run, nolock=nolock, run_overrides=overrides,
+            )
+        except Exception as e:
+            logger.exception("Rerun failed for %s (%s)", run_id, overrides.get("reference", "default"))
+            errors.append(f"[{overrides.get('reference', 'default')}] {e}")
+    if errors:
+        typer.echo(f"Failed: {run_id} — {' | '.join(errors)}", err=True)
         raise typer.Exit(1)
 
     if not dry_run and row is not None and not samples and not exclude_samples:

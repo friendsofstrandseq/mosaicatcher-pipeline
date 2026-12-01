@@ -13,6 +13,8 @@ import logging
 
 import yaml
 
+from runs import DEFAULT_MOUSE_PLATE_PATTERN, DEFAULT_MOUSE_REFERENCE, classify_run
+
 logger = logging.getLogger(__name__)
 
 
@@ -51,6 +53,10 @@ class PipelineConfig:
     since_year: int = 2025
     # Plates with fewer libraries are not Strand-seq plates (bulk, test libraries).
     min_libs_per_plate: int = 16
+    # Plates whose name matches this pattern are run with mouse_reference, the
+    # others with config_overrides["reference"]. Empty pattern: no mouse plates.
+    mouse_plate_pattern: str = DEFAULT_MOUSE_PLATE_PATTERN
+    mouse_reference: str = DEFAULT_MOUSE_REFERENCE
 
     # --- Pipeline settings ---
     pipeline_dir: Path = Path(
@@ -72,6 +78,17 @@ class PipelineConfig:
 
     def years_to_scan(self) -> list[int]:
         return list(range(self.since_year, _current_year() + 1))
+
+    def classify(self, info):
+        """Strand-seq plates of a run and the reference of each (runs.RunPlan)."""
+        return classify_run(
+            info,
+            min_libs=self.min_libs_per_plate,
+            default_modulo=self.default_modulo(),
+            default_reference=self.config_overrides.get("reference", "hg38"),
+            mouse_reference=self.mouse_reference,
+            mouse_pattern=self.mouse_plate_pattern or None,
+        )
 
     def default_modulo(self) -> int:
         """Pipeline's default_modulo (genecore mode file-count check)."""

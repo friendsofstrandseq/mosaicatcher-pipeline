@@ -107,7 +107,11 @@ def test_aviti_run_processed_with_kept_plates_only(cfg, seq_root, pipeline_calls
     dest = cfg.dest_base / "2025-08-01_AV233002"
     assert call["data_location"] == str(dest)
     assert call["dry_run"] is False
-    assert call["overrides"] == {"samples_to_process": ["OrlenaRPE1p1"], "paired_end": True}
+    assert call["overrides"] == {
+        "samples_to_process": ["OrlenaRPE1p1"],
+        "paired_end": True,
+        "reference": "hg38",
+    }
     assert sorted(p.name for p in dest.iterdir() if not p.name.startswith(".")) == ["OrlenaRPE1p1"]
     assert len(list((dest / "OrlenaRPE1p1" / "fastq").iterdir())) == 192
     assert (dest / ".watcher_complete").exists()
@@ -173,6 +177,51 @@ def test_failed_pipeline_is_retried_up_to_cap(cfg, seq_root, monkeypatch):
         w.run(once=True)
     assert len(calls) == RunWatcher.MAX_RETRIES
     assert _status(cfg.state_db, "2026-09-08_AV233002") == "failed"
+
+
+def test_mixed_run_one_invocation_per_reference(cfg, seq_root, pipeline_calls):
+    make_aviti_run(
+        seq_root / "2025", "2025-06-30_AV233002_Hasenfeld_2443539844",
+        {"PDACCKPhet265Lplate4": 96, "p53KORPE1MNIplate2": 96, "PDACCKPTomato152plate1": 96},
+    )
+    w = RunWatcher(cfg)
+    w.run(once=True)
+    w.run(once=True)
+    dest = str(cfg.dest_base / "2025-06-30_AV233002")
+    assert [(c["data_location"], c["overrides"]["reference"], c["overrides"]["samples_to_process"])
+            for c in pipeline_calls] == [
+        (dest, "mm39", ["PDACCKPTomato152plate1", "PDACCKPhet265Lplate4"]),
+        (dest, "hg38", ["p53KORPE1MNIplate2"]),
+    ]
+    assert _status(cfg.state_db, "2025-06-30_AV233002") == "completed"
+
+
+def test_mouse_pattern_can_be_disabled(cfg, seq_root, pipeline_calls):
+    cfg.mouse_plate_pattern = ""
+    make_aviti_run(seq_root / "2025", "2025-06-30_AV233002_H_1", {"PDAC652l": 96, "RPE1p1": 96})
+    w = RunWatcher(cfg)
+    w.run(once=True)
+    w.run(once=True)
+    assert [c["overrides"]["reference"] for c in pipeline_calls] == ["hg38"]
+
+
+def test_one_reference_failing_fails_the_run(cfg, seq_root, monkeypatch):
+    calls = []
+
+    def fail_mm39(self, data_location, dry_run=False, nolock=False, run_overrides=None):
+        calls.append(run_overrides["reference"])
+        if run_overrides["reference"] == "mm39":
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(config_module.PipelineConfig, "execute_pipeline", fail_mm39)
+    make_aviti_run(seq_root / "2026", "2026-08-25_AV233002_H_1", {"CatherinePDAC286Clone2p2": 96, "NikRPE1p1": 96})
+    w = RunWatcher(cfg)
+    w.run(once=True)
+    w.run(once=True)
+    assert calls == ["mm39", "hg38"]  # both attempted
+    row = StateDB(cfg.state_db).get("2026-08-25_AV233002")
+    assert row["status"] == "failed" and row["error"].startswith("[mm39] boom")
+    assert not (cfg.dest_base / "2026-08-25_AV233002" / ".watcher_complete").exists()
 
 
 # --- dry-run ----------------------------------------------------------------
@@ -336,7 +385,8 @@ def test_rerun_single_end_run_sets_paired_end_and_completes(cfg, seq_root, pipel
     assert res.exit_code == 0, res.output
     ov = pipeline_calls[0]["overrides"]
     assert ov["paired_end"] is False
-    assert ov["samples_to_process"] == []  # all plates on disk
+    assert ov["samples_to_process"] == ["AliceHeLaSuperTMNIp1", "HeLaSuperTBIBR4WMNIp1"]
+    assert ov["reference"] == "hg38"
     assert _status(cfg.state_db, "2026-07-13_AV233002") == "completed"
     assert (dest / ".watcher_complete").exists()
 
@@ -387,3 +437,29 @@ def test_status_command(cfg):
     res = runner.invoke(app, ["status", "--state-db", str(cfg.state_db)])
     assert res.exit_code == 0
     assert "2026-02-09_AV233002" in res.output
+
+
+def test_rerun_mixed_run_splits_references(cfg, seq_root, pipeline_calls):
+    run = make_aviti_run(seq_root / "2026", "2026-08-25_AV233002_H_1", {"CatherinePDAC286Clone2p2": 96, "NikRPE1p1": 96})
+    _seed(cfg, "2026-08-25_AV233002", run.name, run)
+    dest = cfg.dest_base / "2026-08-25_AV233002"
+    for s in ("CatherinePDAC286Clone2p2", "NikRPE1p1"):
+        (dest / s).mkdir(parents=True)
+    res = runner.invoke(app, _rerun_args(cfg, dest, "--dry-run"))
+    assert res.exit_code == 0, res.output
+    assert [(c["overrides"]["reference"], c["overrides"]["samples_to_process"]) for c in pipeline_calls] == [
+        ("mm39", ["CatherinePDAC286Clone2p2"]),
+        ("hg38", ["NikRPE1p1"]),
+    ]
+
+
+def test_rerun_explicit_reference_is_not_split(cfg, seq_root, pipeline_calls):
+    run = make_aviti_run(seq_root / "2026", "2026-08-25_AV233002_H_1", {"CatherinePDAC286Clone2p2": 96, "NikRPE1p1": 96})
+    _seed(cfg, "2026-08-25_AV233002", run.name, run)
+    dest = cfg.dest_base / "2026-08-25_AV233002"
+    for s in ("CatherinePDAC286Clone2p2", "NikRPE1p1"):
+        (dest / s).mkdir(parents=True)
+    res = runner.invoke(app, _rerun_args(cfg, dest, "--config", "reference=hg38", "--dry-run"))
+    assert res.exit_code == 0, res.output
+    assert len(pipeline_calls) == 1
+    assert pipeline_calls[0]["overrides"]["reference"] == "hg38"

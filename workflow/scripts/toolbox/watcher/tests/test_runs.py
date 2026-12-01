@@ -5,6 +5,8 @@ import pytest
 from conftest import make_aviti_run, make_illumina_run
 from runs import (
     AVITI,
+    plate_reference,
+    run_override_groups,
     ILLUMINA,
     EXCLUDED_PLATE_NAME_RE,
     PlateStats,
@@ -196,3 +198,54 @@ def test_illumina_modulo_error(seq_root):
     assert plan.kept == ["HalfPlatep1"]
     assert not plan.modulo_ok
     assert "48 files" in plan.modulo_errors[0]
+
+
+MOUSE_PLATES = [
+    "PDAC652l",
+    "PDAC652LStdp1",
+    "652LNarrowGatep1",
+    "AlvaroCatherinePDAC652lSISTERcellsp1",
+    "CatherinePDAC286Clone2p2",
+    "PDACCKPhet265Lplate4",
+    "ChiaraCKPMouseOrganoids10hp1",
+    "ChiaraCKPPDACmouseOrganoidsSmallAndBigNucleip1",
+    "PDAC610clonesdualstainp2",
+]
+HUMAN_PLATES = STRANDSEQ_PLATES[:13] + [
+    "MarcoTobiasSalkPC37PD22p2",  # "kPC": human IMR90 from Salk
+    "MarcoTobiasSalkIMR90E6E7PD60BrdU1dp3",
+    "ColucciHumanCordbloodCD34p1",
+    "FrankckAML0148WGDp1",
+    "MAGICBoRPEp53cip2akoclone2spontaneousMNIp1",
+]
+
+
+@pytest.mark.parametrize("plate", MOUSE_PLATES)
+def test_mouse_plates_get_mm39(plate):
+    assert plate_reference(plate) == "mm39"
+
+
+@pytest.mark.parametrize("plate", HUMAN_PLATES)
+def test_human_plates_get_hg38(plate):
+    assert plate_reference(plate) == "hg38"
+
+
+def test_plate_reference_options():
+    assert plate_reference("PDAC652l", mouse_pattern=None) == "hg38"
+    assert plate_reference("PDAC652l", mouse_reference="mm10") == "mm10"
+    assert plate_reference("RPE1p1", default_reference="T2T") == "T2T"
+
+
+def test_illumina_mixed_run_override_groups(seq_root):
+    run = make_illumina_run(
+        seq_root / "2024", "2024-12-18-HKFJFAFX7",
+        {"MCF10AWTcontrolNucleiReversinp1": 96, "PDAC10265wholeCellsp1": 96},
+    )
+    info = RunInfo.from_path(run)
+    groups = run_override_groups(classify_run(info), info)
+    assert [(g["reference"], g["samples_to_process"]) for g in groups] == [
+        ("hg38", ["MCF10AWTcontrolNucleiReversinp1"]),
+        ("mm39", ["PDAC10265wholeCellsp1"]),
+    ]
+    assert all(g["genecore"] is True for g in groups)
+    assert {g["genecore_date_folder"] for g in groups} == {"2024-12-18-HKFJFAFX7"}

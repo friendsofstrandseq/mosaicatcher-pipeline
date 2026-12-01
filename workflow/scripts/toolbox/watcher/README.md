@@ -29,6 +29,14 @@ Library folders without an index (bulk libraries, `Treated`/`Untreated`…) are 
 
 For Illumina, genecore mode fails if a plate's file count is not a multiple of `default_modulo` (96). The watcher checks this beforehand and records the run as `failed` with the reason, without launching it.
 
+## Mouse plates
+
+The pipeline takes one reference per invocation. Plates whose name matches `--mouse-plate-pattern` (default `(?i:pdac|ckp|mouse|murine|organoid|652l)|KPC`: KPC/CKP PDAC models, organoids, the PDAC652L line) run with `--mouse-reference` (default `mm39`). The other plates use the `reference` of the config (default `hg38`).
+
+A run with both kinds of plates gets two pipeline invocations on the same `data_location`, one per reference, each with its own `samples_to_process`. The run is `completed` only if both succeed. The dry-run summary shows the reference of each plate. `--mouse-plate-pattern ''` turns this off.
+
+With pipeline v2.5.1, mm39 uses the mm10 bin BED. Counts, normalisation, segmentation and SV calls are not affected, but the QC count plots show empty bins at the ends of the chromosomes. This is fixed after v2.5.1 (`bin_bed_file: "auto"`).
+
 ## Commands
 
 ### `watch` — Monitor and process runs
@@ -46,6 +54,8 @@ python watcher.py watch [OPTIONS]
 | `--dest-base` | `/g/korbel/STOCKS_WF/mosaicatcher-pipeline` | Destination for pipeline outputs |
 | `--since-year` | `2025` | First year folder scanned; all years up to the current one are scanned (re-read on every cycle) |
 | `--min-libs-per-plate` | `16` | Smaller plates are not processed |
+| `--mouse-plate-pattern` | see [Mouse plates](#mouse-plates) | Regex of mouse plate names (`''` to disable) |
+| `--mouse-reference` | `mm39` | Reference for mouse plates |
 | `--poll-interval` | `300` | Seconds between scan cycles |
 | `--state-db` | `~/.mosaicatcher-watcher/watcher.db` | SQLite state database |
 | `--config KEY=VALUE` | — | Override pipeline config (repeatable) |
@@ -68,7 +78,7 @@ It ends with a summary: the action for each run, plus the plates kept or left ou
 python watcher.py rerun DATA_LOCATION [OPTIONS]
 ```
 
-The run's source folder is found from the DB, or else by searching `--watch-dir`. From it, `rerun` sets the same overrides as the watcher: genecore mode for Illumina, `paired_end=False` for single-end runs, and non-Strand-seq plates left out. `--config` takes precedence over them; `--no-auto` turns them off. When a full rerun (no `--samples`/`--exclude-samples`) of a run known to the DB succeeds, the run is marked `completed` and `.watcher_complete` is written.
+The run's source folder is found from the DB, or else by searching `--watch-dir`. From it, `rerun` sets the same overrides as the watcher: genecore mode for Illumina, `paired_end=False` for single-end runs, non-Strand-seq plates left out, and mouse plates run with `--mouse-reference` in a separate invocation. `--config` takes precedence over them, and an explicit `--config reference=…` runs all selected samples with that reference. `--no-auto` turns them off. When a full rerun (no `--samples`/`--exclude-samples`) of a run known to the DB succeeds, the run is marked `completed` and `.watcher_complete` is written.
 
 | Option | Default | Description |
 |--------|---------|-------------|
@@ -78,6 +88,7 @@ The run's source folder is found from the DB, or else by searching `--watch-dir`
 | `--samples` / `--exclude-samples` | — | Restrict to / drop plates (repeatable) |
 | `--config KEY=VALUE` | — | Override pipeline config (repeatable) |
 | `--auto/--no-auto` | `--auto` | Derive overrides from the source folder |
+| `--mouse-plate-pattern` / `--mouse-reference` | (same as watch) | Mouse plate handling |
 | `--nolock` | `False` | Skip the Snakemake working-directory lock |
 | `--dry-run` | `False` | Run Snakemake in dry-run mode (DB untouched) |
 
@@ -121,7 +132,7 @@ python watcher.py mark 2026-05-29_AV233002 --status skipped --note "no Strand-se
 3. Dual-snapshot stability check (one poll interval apart) detects the end of the transfer.
 4. Strand-seq filter (see above). If no plate is left, the run is `skipped`.
 5. AVITI: the FASTQs of the kept plates are symlinked into `{dest-base}/{run_id}/`. Illumina: no reorganisation, the genecore overrides are set instead.
-6. Launches the pipeline via the Snakemake Python API, which blocks until the SLURM jobs finish. Runs are processed one at a time; failed runs are retried up to 3 times.
+6. Launches the pipeline via the Snakemake Python API, once per reference (human / mouse plates), which blocks until the SLURM jobs finish. Runs are processed one at a time; failed runs are retried up to 3 times.
 
 ## State
 
