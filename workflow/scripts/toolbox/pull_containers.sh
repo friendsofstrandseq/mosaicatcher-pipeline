@@ -201,7 +201,7 @@ for ASSEMBLY in "${ASSEMBLIES[@]}"; do
     fi
     echo "  Submitting SLURM pull: ${IMAGE_URI}"
     srun --mem=16G --time=2:00:00 --job-name="apptainer-pull-${TAG}" \
-        bash -c "mkdir -p '${OUT_DIR}' && apptainer pull '${SIF_FILE}.partial' '${IMAGE_URI}' && mv -n '${SIF_FILE}.partial' '${SIF_FILE}' && chmod 0664 '${SIF_FILE}'" &
+        bash -c "mkdir -p '${OUT_DIR}' && rm -f -- '${SIF_FILE}.partial' && apptainer pull --force '${SIF_FILE}.partial' '${IMAGE_URI}' && mv -n '${SIF_FILE}.partial' '${SIF_FILE}' && chmod 0664 '${SIF_FILE}' || { rm -f -- '${SIF_FILE}.partial'; echo 'apptainer pull failed: ${IMAGE_URI}' >&2; exit 1; }" &
     PIDS+=($!)
     SUBMITTED_TAGS+=("${TAG}")
 done

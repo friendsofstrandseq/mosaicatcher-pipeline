@@ -8,15 +8,10 @@
 # if it is not there yet. Does nothing when all images are present. Images only:
 # no git checkout, no conda environments.
 #
-# Run as a SLURM job, e.g. nightly with scrontab (`scrontab -e`):
+# Run as a SLURM job. scrontab is disabled on the EMBL cluster: submit it every
+# night from a crontab entry on login1 (`crontab -e`, see docs/updating.md):
 #
-#   #SCRON -p htc-el8,htc-el10
-#   #SCRON -t 08:00:00
-#   #SCRON --mem=8G
-#   #SCRON -c 2
-#   #SCRON -J mc-nightly-images
-#   #SCRON -o /scratch/<user>/mosaicatcher_nightly/pull_%j.log
-#   30 2 * * * bash /path/to/nightly_pull_images.sh
+#   30 2 * * * /usr/bin/sbatch -p htc-el8,htc-el10 -t 08:00:00 --mem=8G -c 2 -J mc-nightly-images -o /scratch/<user>/mosaicatcher_nightly/pull_\%j.log /path/to/nightly_pull_images.sh
 #
 # or once: sbatch -p htc-el8,htc-el10 -t 8:00:00 --mem=8G -c 2 nightly_pull_images.sh [tag]
 #

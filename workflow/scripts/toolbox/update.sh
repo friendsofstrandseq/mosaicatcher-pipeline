@@ -67,7 +67,13 @@ latest_release() {
 }
 
 if [[ "${STATUS}" -eq 1 ]]; then
-    latest="$(latest_release)"
+    if ! "${G[@]}" ls-remote --exit-code --heads origin >/dev/null 2>&1; then
+        echo "Installed : ${current_version} (git: ${current_ref})"
+        echo "ERROR: could not reach the remote 'origin' ($("${G[@]}" remote get-url origin 2>/dev/null || echo 'no origin remote')):" >&2
+        echo "the latest release is unknown. Check the network, or see ${RELEASES}" >&2
+        exit 1
+    fi
+    latest="$(latest_release || true)"
     echo "Installed : ${current_version} (git: ${current_ref})"
     echo "Latest    : ${latest:-unknown} (${RELEASES})"
     [[ -n "${latest}" && "v${current_version}" != "${latest}" ]] \
@@ -156,17 +162,33 @@ if [[ -n "${PULL}" ]]; then
     PREFIX="${PREFIX:-.snakemake/singularity}"
     export APPTAINER_CACHEDIR="${APPTAINER_CACHEDIR:-/scratch/${USER}/apptainer_cache}"
     mkdir -p "${PREFIX}" "${APPTAINER_CACHEDIR}" 2>/dev/null || true
+    pull_failed=()
     for asm in ${PULL//,/ }; do
         url="docker://${REGISTRY}:${asm}-${TAG}"
         img="${PREFIX}/$(printf '%s' "${url}" | md5sum | cut -d' ' -f1).simg"
         if [[ -e "${img}" ]]; then
             echo "Image cached: ${url} (${img})"
-        else
-            echo "Pulling ${url} -> ${img} (~3 GB, 5-15 min) ..."
-            apptainer pull "${img}.partial" "${url}" && mv -n "${img}.partial" "${img}"
+            continue
+        fi
+        echo "Pulling ${url} -> ${img} (~3 GB, 5-15 min) ..."
+        # A .partial left by an interrupted pull would make every later pull fail.
+        [[ "${img}" == *.simg ]] && rm -f -- "${img}.partial"
+        if apptainer pull --force "${img}.partial" "${url}"; then
+            mv -n "${img}.partial" "${img}"
+            rm -f -- "${img}.partial"
             chmod g+r "${img}" 2>/dev/null || true
+        else
+            rm -f -- "${img}.partial"
+            pull_failed+=("${asm}")
         fi
     done
+    if [[ ${#pull_failed[@]} -gt 0 ]]; then
+        echo "" >&2
+        echo "ERROR: apptainer pull failed for: ${pull_failed[*]} (see the messages above)." >&2
+        echo "The checkout is at ${TAG}, but these images are missing from ${PREFIX}." >&2
+        echo "Retry: bash workflow/scripts/toolbox/update.sh ${NEW_VERSION} --pull $(IFS=,; echo "${pull_failed[*]}")" >&2
+        exit 1
+    fi
 fi
 
 cat <<EOF
