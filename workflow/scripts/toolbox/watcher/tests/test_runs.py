@@ -14,6 +14,7 @@ from runs import (
     classify_run,
     detect_platform,
     exclusion_reason,
+    link_illumina_run,
     run_overrides,
     years_to_scan,
 )
@@ -126,7 +127,6 @@ def test_classify_aviti_run(seq_root):
     assert plan.paired_end is True
     assert plan.plates["MarinaFixedRPE1withMAGICp2"].n_libs == 96
     assert len(plan.plates["NikMKNchromophagySistersp1"].cell_entries) == 24
-    assert plan.modulo_ok  # only checked for Illumina
 
 
 def test_classify_aviti_run_without_indexed_libraries(seq_root):
@@ -149,7 +149,7 @@ def test_single_end_aviti_run(seq_root):
     assert run_overrides(plan, RunInfo.from_path(run))["paired_end"] is False
 
 
-def test_classify_illumina_run_and_genecore_overrides(seq_root):
+def test_classify_illumina_run_and_links(seq_root, tmp_path):
     run = make_illumina_run(
         seq_root / "2026", "2026-04-13-AAJ2CLFM5",
         {"AliceHelaSupertBIBR10DMNI": 96, "AliceHelaSupertMNI": 96},
@@ -160,16 +160,21 @@ def test_classify_illumina_run_and_genecore_overrides(seq_root):
     assert plan.plates["AliceHelaSupertMNI"].n_libs == 96
     assert plan.plates["AliceHelaSupertMNI"].n_files == 192  # .md5 not counted
     assert plan.plates["AliceHelaSupertMNI"].applications == {"De Novo-Seq"}
-    assert plan.modulo_ok
-
-    ov = run_overrides(plan, info)
-    assert ov == {
+    assert run_overrides(plan, info) == {
         "samples_to_process": ["AliceHelaSupertBIBR10DMNI", "AliceHelaSupertMNI"],
         "paired_end": True,
-        "genecore": True,
-        "genecore_prefix": str(seq_root / "2026"),
-        "genecore_date_folder": "2026-04-13-AAJ2CLFM5",
     }
+
+    dest = tmp_path / "dest" / info.run_id
+    assert link_illumina_run(info, plan, dest) == 384
+    fq = dest / "AliceHelaSupertMNI" / "fastq"
+    # Same cell names as the pipeline's genecore mode: {plate}PE20{idx}{nn}.{read}
+    r1 = fq / "AliceHelaSupertMNIPE20301.1.fastq.gz"
+    assert r1.is_symlink()
+    assert r1.resolve().name.endswith("lane1AliceHelaSupertMNIPE20301_1_sequence.txt.gz")
+    assert (fq / "AliceHelaSupertMNIPE20396.2.fastq.gz").exists()
+    assert len(list(fq.iterdir())) == 192
+    assert link_illumina_run(info, plan, dest) == 384  # idempotent
 
 
 def test_illumina_application_filter_per_plate(seq_root):
@@ -192,12 +197,12 @@ def test_illumina_bulk_run_has_no_plate(seq_root):
     assert plan.kept == [] and plan.plates == {}
 
 
-def test_illumina_modulo_error(seq_root):
-    run = make_illumina_run(seq_root / "2026", "2026-12-01-ABCDEFGH1", {"HalfPlatep1": 24})
-    plan = classify_run(RunInfo.from_path(run), default_modulo=96)
-    assert plan.kept == ["HalfPlatep1"]
-    assert not plan.modulo_ok
-    assert "48 files" in plan.modulo_errors[0]
+def test_illumina_single_end_and_partial_plate(seq_root, tmp_path):
+    run = make_illumina_run(seq_root / "2026", "2026-12-01-ABCDEFGH1", {"HalfPlatep1": 24}, paired=False)
+    info = RunInfo.from_path(run)
+    plan = classify_run(info)
+    assert plan.kept == ["HalfPlatep1"] and plan.paired_end is False
+    assert link_illumina_run(info, plan, tmp_path / "d") == 24
 
 
 MOUSE_PLATES = [
@@ -247,5 +252,4 @@ def test_illumina_mixed_run_override_groups(seq_root):
         ("hg38", ["MCF10AWTcontrolNucleiReversinp1"]),
         ("mm39", ["PDAC10265wholeCellsp1"]),
     ]
-    assert all(g["genecore"] is True for g in groups)
-    assert {g["genecore_date_folder"] for g in groups} == {"2024-12-18-HKFJFAFX7"}
+    assert all("genecore" not in g for g in groups)

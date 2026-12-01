@@ -84,21 +84,11 @@ class PipelineConfig:
         return classify_run(
             info,
             min_libs=self.min_libs_per_plate,
-            default_modulo=self.default_modulo(),
             default_reference=self.config_overrides.get("reference", "hg38"),
             mouse_reference=self.mouse_reference,
             mouse_pattern=self.mouse_plate_pattern or None,
         )
 
-    def default_modulo(self) -> int:
-        """Pipeline's default_modulo (genecore mode file-count check)."""
-        if "default_modulo" in self.config_overrides:
-            return int(self.config_overrides["default_modulo"])
-        try:
-            with open(self.pipeline_dir / self.configfile) as f:
-                return int((yaml.safe_load(f) or {}).get("default_modulo", 96))
-        except (OSError, ValueError, TypeError, yaml.YAMLError):
-            return 96
 
     # Pipeline config overrides (merged on top of profile's config section).
     # Booleans must be real bool values: the pipeline uses `is True` / `is False`

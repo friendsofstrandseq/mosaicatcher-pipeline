@@ -5,7 +5,9 @@ Monitors `/g/korbel/STOCKS/Data/Assay/sequencing/{year}/` for every year since `
 | Platform | Run folder | How the pipeline gets the FASTQs | Output |
 |----------|------------|----------------------------------|--------|
 | AVITI | `2026-03-07_AV233002_Hasenfeld_2441597930` | symlinked by the watcher into `{plate}/fastq/` | `{dest-base}/2026-03-07_AV233002` |
-| Illumina (Genecore) | `2026-04-13-AAJ2CLFM5` | pipeline's native genecore mode (`genecore=True`, `genecore_prefix`, `genecore_date_folder`) | `{dest-base}/2026-04-13-AAJ2CLFM5` |
+| Illumina (Genecore) | `2026-04-13-AAJ2CLFM5` | symlinked by the watcher into `{plate}/fastq/{plate}PE20{idx}{nn}.{1,2}.fastq.gz` (same cell names as the pipeline's genecore mode) | `{dest-base}/2026-04-13-AAJ2CLFM5` |
+
+The pipeline's `genecore` mode is not used. With ashleys enabled (v2.5.1), it appends the run folder to `data_location` twice: once in `common.smk` and once in `ashleys/common.smk`. Outputs then end up in `{dest-base}/{run}/{run}/`.
 
 ## Quick Start
 
@@ -26,8 +28,6 @@ A plate is the part of a library name before its index (`PE20…`, `iTRU…`). A
 - it has fewer than `--min-libs-per-plate` libraries (default 16).
 
 Library folders without an index (bulk libraries, `Treated`/`Untreated`…) are not plates. A run with no plate left is recorded as `skipped` and never launched. The kept plates go to the pipeline as `samples_to_process`. A run without any `_R2` read gets `paired_end=False`.
-
-For Illumina, genecore mode fails if a plate's file count is not a multiple of `default_modulo` (96). The watcher checks this beforehand and records the run as `failed` with the reason, without launching it.
 
 ## Mouse plates
 
@@ -78,7 +78,7 @@ It ends with a summary: the action for each run, plus the plates kept or left ou
 python watcher.py rerun DATA_LOCATION [OPTIONS]
 ```
 
-The run's source folder is found from the DB, or else by searching `--watch-dir`. From it, `rerun` sets the same overrides as the watcher: genecore mode for Illumina, `paired_end=False` for single-end runs, non-Strand-seq plates left out, and mouse plates run with `--mouse-reference` in a separate invocation. `--config` takes precedence over them, and an explicit `--config reference=…` runs all selected samples with that reference. `--no-auto` turns them off. When a full rerun (no `--samples`/`--exclude-samples`) of a run known to the DB succeeds, the run is marked `completed` and `.watcher_complete` is written.
+The run's source folder is found from the DB, or else by searching `--watch-dir`. From it, `rerun` sets the same overrides as the watcher: `paired_end=False` for single-end runs, non-Strand-seq plates left out, and mouse plates run with `--mouse-reference` in a separate invocation. `--config` takes precedence over them, and an explicit `--config reference=…` runs all selected samples with that reference. `--no-auto` turns them off. When a full rerun (no `--samples`/`--exclude-samples`) of a run known to the DB succeeds, the run is marked `completed` and `.watcher_complete` is written.
 
 | Option | Default | Description |
 |--------|---------|-------------|
@@ -117,7 +117,7 @@ python watcher.py watch --since-year 2025 --poll-interval 300 \
 python watcher.py rerun /g/korbel/STOCKS_WF/mosaicatcher-pipeline/2026-02-09_AV233002 \
     --config reference=hg19
 
-# Re-run an Illumina run (genecore mode set automatically):
+# Re-run an Illumina run:
 python watcher.py rerun /g/korbel/STOCKS_WF/mosaicatcher-pipeline/2026-04-13-AAJ2CLFM5 --dry-run
 
 # A run completed by hand, or one that is not Strand-seq:
@@ -131,7 +131,7 @@ python watcher.py mark 2026-05-29_AV233002 --status skipped --note "no Strand-se
 2. A run not in the DB whose destination already exists is only registered: `completed` if every plate has its `final_results` (or the `.watcher_complete` marker is present), `preexisting` otherwise. It is never launched; use `rerun` for that.
 3. Dual-snapshot stability check (one poll interval apart) detects the end of the transfer.
 4. Strand-seq filter (see above). If no plate is left, the run is `skipped`.
-5. AVITI: the FASTQs of the kept plates are symlinked into `{dest-base}/{run_id}/`. Illumina: no reorganisation, the genecore overrides are set instead.
+5. The FASTQs of the kept plates (AVITI and Illumina) are symlinked into `{dest-base}/{run_id}/{plate}/fastq/`.
 6. Launches the pipeline via the Snakemake Python API, once per reference (human / mouse plates), which blocks until the SLURM jobs finish. Runs are processed one at a time; failed runs are retried up to 3 times.
 
 ## State

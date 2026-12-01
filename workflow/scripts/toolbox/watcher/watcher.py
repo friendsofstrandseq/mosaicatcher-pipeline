@@ -5,8 +5,9 @@ completion via dual-snapshot stability, keeps only the Strand-seq plates of each
 run, and launches MosaiCatcher via the Snakemake v9 Python API:
 
 * AVITI runs: FASTQs are symlinked into {dest_base}/{run_id}/{plate}/fastq/.
-* Illumina (Genecore) runs: the pipeline's native genecore mode reads the FASTQs
-  from the sequencing folder and writes to {dest_base}/{run folder}.
+* Illumina (Genecore) runs: FASTQs are symlinked the same way into
+  {dest_base}/{run folder}/{plate}/fastq/ (the pipeline's genecore mode is not
+  used, see runs.py).
 
 Usage:
     # Continuous watcher (in screen/tmux):
@@ -35,8 +36,8 @@ from config import PipelineConfig
 from runs import (
     ILLUMINA,
     RunInfo,
-    detect_platform,
     group_by_reference,
+    link_illumina_run,
     plate_reference,
     run_override_groups,
     run_overrides,
@@ -460,13 +461,11 @@ class RunWatcher:
     # --- Reorganise ---------------------------------------------------------
 
     def reorganise_run(self, info: RunInfo, plan) -> Path:
-        """AVITI: symlink the FASTQs of the kept plates into the pipeline structure.
-
-        Illumina runs are not reorganised: the pipeline's genecore mode symlinks
-        the FASTQs itself (rule ashleys_genecore_symlink).
-        """
+        """Symlink the FASTQs of the kept plates into {output_base}/{run_id}/{plate}/fastq/."""
         dest = self.output_base / info.run_id
         if info.platform == ILLUMINA:
+            n = link_illumina_run(info, plan, dest)
+            logger.info("Linked %d Illumina FASTQs of %s -> %s", n, info.run_id, dest)
             return dest
 
         sys.path.insert(
@@ -567,15 +566,6 @@ class RunWatcher:
             note = "no Strand-seq plate: " + (plan.summary() if plan.plates else "no indexed library")
             self._set_status(info.run_id, "skipped", plates=plan.to_json(), note=note)
             self._record(info, "skipped", plan, note)
-            return
-
-        if info.platform == ILLUMINA and not plan.modulo_ok:
-            err = "genecore mode would fail: " + "; ".join(plan.modulo_errors)
-            self._set_status(
-                info.run_id, "failed", plates=plan.to_json(), error=err,
-                retry_count=self.MAX_RETRIES,
-            )
-            self._record(info, "failed", plan, err)
             return
 
         self._set_status(info.run_id, "stable", plates=plan.to_json())
@@ -818,14 +808,13 @@ def rerun(
     samples: Annotated[Optional[list[str]], typer.Option(help="Samples to process (repeatable).")] = None,
     exclude_samples: Annotated[Optional[list[str]], typer.Option(help="Samples to exclude (repeatable).")] = None,
     config: Annotated[Optional[list[str]], typer.Option(help="Pipeline config override KEY=VALUE (repeatable).")] = None,
-    auto: Annotated[bool, typer.Option("--auto/--no-auto", help="Derive genecore/paired_end/plate overrides from the run's source folder.")] = True,
+    auto: Annotated[bool, typer.Option("--auto/--no-auto", help="Derive paired_end/plate/reference overrides from the run's source folder.")] = True,
     nolock: Annotated[bool, typer.Option("--nolock", help="Do not lock the working directory (resume after a killed run left a stale lock). Make sure no other Snakemake run writes the same files.")] = False,
 ):
     """Re-run the pipeline for a specific data_location.
 
     The run's source folder is looked up (DB, then watch_dir) to set the same
-    overrides as the watcher: genecore mode for Illumina, paired_end=False for
-    single-end runs, non-Strand-seq plates left out, mouse plates run with
+    overrides as the watcher: paired_end=False for single-end runs, non-Strand-seq plates left out, mouse plates run with
     --mouse-reference in a separate invocation. --config wins over them; an
     explicit --config reference=... runs all selected samples with it.
     On success of a full rerun (no --samples/--exclude-samples) of a run known
@@ -837,7 +826,7 @@ def rerun(
         python watcher.py rerun /g/.../2026-03-07_AV233002
             --samples PDAC652l --config reference=mm39
 
-        # Illumina run (genecore mode set automatically):
+        # Illumina run:
         python watcher.py rerun /g/.../2026-04-13-AAJ2CLFM5 --dry-run
 
         # Resume after a killed run left a stale lock:
@@ -863,8 +852,7 @@ def rerun(
 
     data_path = Path(data_location)
     run_id = data_path.name
-    # An Illumina destination is created by the pipeline itself (genecore mode).
-    if not data_path.exists() and detect_platform(run_id) != ILLUMINA:
+    if not data_path.exists():
         typer.echo(f"data_location does not exist: {data_path}", err=True)
         raise typer.Exit(1)
 
@@ -886,12 +874,9 @@ def rerun(
             logger.info("Run %s (%s, %s): %s", run_id, info.platform, info.source_path, plan.summary())
             base = run_overrides(plan, info)
             del base["samples_to_process"]
-            if info.platform == ILLUMINA:
-                selected = list(plan.kept)
-            else:
-                # AVITI destinations may hold hand-renamed sample folders: select from
-                # what is on disk, leaving out the plates classified as non-Strand-seq.
-                selected = [s for s in _dest_samples(data_path) if s not in plan.excluded]
+            # Destinations may hold hand-renamed sample folders: select from what is
+            # on disk, leaving out the plates classified as non-Strand-seq.
+            selected = [s for s in _dest_samples(data_path) if s not in plan.excluded]
 
     cli = _parse_config_items(config)
 

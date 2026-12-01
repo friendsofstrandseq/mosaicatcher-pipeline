@@ -8,6 +8,11 @@ Two sequencing platforms land in ``{watch_dir}/{year}/``:
 * Illumina (Genecore) ``2026-04-13-AAJ2CLFM5/<FC>_..._lane1<plate><PE20|iTRU><idx><nn>_1_sequence.txt.gz``
   plus ``<FC>_lane1.json`` holding the Genecore ``applicationname`` of each library.
 
+Both are symlinked into the pipeline's standard layout
+``{dest}/{plate}/fastq/{cell}.{1,2}.fastq.gz``. The pipeline's own genecore mode
+is not used: with ashleys enabled (v2.5.1) it appends the run folder to
+data_location twice (common.smk and ashleys/common.smk), giving {dest}/{run}/{run}.
+
 Runs carry Strand-seq plates and, sometimes, other assays (SMART-seq, PTA,
 sci-L3, AmpliSeq, RNA, bulk libraries). Only Strand-seq plates are kept.
 """
@@ -30,9 +35,9 @@ ILLUMINA_RUN_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-[A-Za-z0-9-]+$")
 # Samples/. They contain QC reports and unassigned reads, not sample data.
 NON_SAMPLE_SUBDIRS = {"Genecore_QC", "Unassigned"}
 
-# Same pattern as HandleInput.handle_input_data_genecore in workflow/rules/common.smk.
-# Keep them identical: group(2) is the sample name the pipeline will use, so the
-# plate names we pass in samples_to_process must come from the same regex.
+# Same pattern as HandleInput.handle_input_data_genecore in workflow/rules/common.smk,
+# so plate (group 2) and cell names ({plate}{PE20|iTRU}{idx}{nn}) are those the
+# genecore mode used for earlier Illumina runs.
 GENECORE_FILE_RE = re.compile(r"(.*_lane1)(.*?)(iTRU|PE20)(.*?)(\d{2})(?:_1_|_2_)")
 # Same split applied to the library keys of <FC>_lane1.json (no "_lane1" prefix there).
 GENECORE_LIBRARY_RE = re.compile(r"^(.*?)(iTRU|PE20)(.*?)(\d{2})$")
@@ -53,7 +58,6 @@ DEFAULT_REFERENCE = "hg38"
 DEFAULT_MOUSE_REFERENCE = "mm39"
 
 DEFAULT_MIN_LIBS_PER_PLATE = 16
-DEFAULT_MODULO = 96
 
 
 def _load_split_sample_and_index():
@@ -152,6 +156,8 @@ class PlateStats:
     paired: bool = False
     cell_entries: list[str] = field(default_factory=list)  # AVITI cell folders
     applications: set[str] = field(default_factory=set)  # Illumina only
+    # Illumina only: (source file name, pipeline FASTQ name)
+    links: list[tuple[str, str]] = field(default_factory=list)
 
 
 def _aviti_plates(info: RunInfo) -> dict[str, PlateStats]:
@@ -210,7 +216,10 @@ def _illumina_plates(info: RunInfo) -> dict[str, PlateStats]:
         plate = m.group(2)
         stats = plates.setdefault(plate, PlateStats())
         stats.n_files += 1
-        stats.paired = stats.paired or "_2_sequence" in f
+        read = f[m.end(5) + 1]  # "1" or "2" from the "_1_" / "_2_" that follows
+        stats.paired = stats.paired or read == "2"
+        cell = f"{plate}{m.group(3)}{m.group(4)}{m.group(5)}"
+        stats.links.append((f, f"{cell}.{read}.fastq.gz"))
         cells.setdefault(plate, set()).add((m.group(4), m.group(5)))
     for plate, stats in plates.items():
         stats.n_libs = len(cells[plate])
@@ -233,12 +242,7 @@ class RunPlan:
     kept: list[str]
     excluded: dict[str, str]
     paired_end: bool
-    modulo_errors: list[str]
     references: dict[str, str] = field(default_factory=dict)  # kept plate -> reference
-
-    @property
-    def modulo_ok(self) -> bool:
-        return not self.modulo_errors
 
     def reference_groups(self) -> dict[str, list[str]]:
         """Kept plates grouped by reference, in plate order."""
@@ -296,7 +300,6 @@ def group_by_reference(plates: list[str], references: dict[str, str]) -> dict[st
 def classify_run(
     info: RunInfo,
     min_libs: int = DEFAULT_MIN_LIBS_PER_PLATE,
-    default_modulo: int = DEFAULT_MODULO,
     default_reference: str = DEFAULT_REFERENCE,
     mouse_reference: str = DEFAULT_MOUSE_REFERENCE,
     mouse_pattern: str | None = DEFAULT_MOUSE_PLATE_PATTERN,
@@ -312,16 +315,6 @@ def classify_run(
 
     paired_end = all(plates[p].paired for p in kept) if kept else True
 
-    # Genecore mode checks the file count of every plate it finds (also those
-    # left out of samples_to_process) and raises if it is not a multiple of
-    # default_modulo. Catch it here with a readable message.
-    modulo_errors = []
-    if info.platform == ILLUMINA:
-        modulo_errors = [
-            f"{p}: {s.n_files} files (not a multiple of {default_modulo})"
-            for p, s in sorted(plates.items())
-            if s.n_files % default_modulo != 0
-        ]
 
     references = {
         p: plate_reference(p, default_reference, mouse_reference, mouse_pattern) for p in kept
@@ -333,7 +326,6 @@ def classify_run(
         kept=kept,
         excluded=excluded,
         paired_end=paired_end,
-        modulo_errors=modulo_errors,
         references=references,
     )
 
@@ -355,18 +347,25 @@ def run_overrides(
     }
     if reference is not None:
         overrides["reference"] = reference
-    if info.platform == ILLUMINA:
-        # Native genecore mode: the pipeline reads FASTQs from
-        # {genecore_prefix}/{genecore_date_folder} and writes to
-        # {parent of data_location}/{genecore_date_folder}.
-        overrides.update(
-            {
-                "genecore": True,
-                "genecore_prefix": str(info.source_path.parent),
-                "genecore_date_folder": info.folder_name,
-            }
-        )
     return overrides
+
+
+def link_illumina_run(info: RunInfo, plan: RunPlan, dest: Path) -> int:
+    """Symlink the FASTQs of the kept Illumina plates into {dest}/{plate}/fastq/.
+
+    Idempotent: existing links are replaced. Returns the number of links.
+    """
+    n = 0
+    for plate in plan.kept:
+        fastq_dir = Path(dest) / plate / "fastq"
+        fastq_dir.mkdir(parents=True, exist_ok=True)
+        for src_name, dst_name in plan.plates[plate].links:
+            target = fastq_dir / dst_name
+            if target.is_symlink() or target.exists():
+                target.unlink()
+            target.symlink_to(info.source_path / src_name)
+            n += 1
+    return n
 
 
 def run_override_groups(plan: RunPlan, info: RunInfo) -> list[dict]:

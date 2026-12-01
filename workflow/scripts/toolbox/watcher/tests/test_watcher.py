@@ -118,20 +118,24 @@ def test_aviti_run_processed_with_kept_plates_only(cfg, seq_root, pipeline_calls
     assert _status(cfg.state_db, "2025-08-01_AV233002") == "completed"
 
 
-def test_illumina_run_uses_genecore_mode(cfg, seq_root, pipeline_calls):
+def test_illumina_run_is_symlinked(cfg, seq_root, pipeline_calls):
     make_illumina_run(seq_root / "2026", "2026-04-13-AAJ2CLFM5", {"AliceHelaSupertMNI": 96})
     w = RunWatcher(cfg)
     w.run(once=True)
     w.run(once=True)
     assert len(pipeline_calls) == 1
     call = pipeline_calls[0]
-    assert call["data_location"] == str(cfg.dest_base / "2026-04-13-AAJ2CLFM5")
-    assert call["overrides"]["genecore"] is True
-    assert call["overrides"]["genecore_prefix"] == str(seq_root / "2026")
-    assert call["overrides"]["genecore_date_folder"] == "2026-04-13-AAJ2CLFM5"
-    assert call["overrides"]["samples_to_process"] == ["AliceHelaSupertMNI"]
-    # No reorganisation for Illumina: the pipeline symlinks FASTQs itself.
-    assert not (cfg.dest_base / "2026-04-13-AAJ2CLFM5" / "AliceHelaSupertMNI").exists()
+    dest = cfg.dest_base / "2026-04-13-AAJ2CLFM5"
+    assert call["data_location"] == str(dest)
+    assert call["overrides"] == {
+        "samples_to_process": ["AliceHelaSupertMNI"],
+        "paired_end": True,
+        "reference": "hg38",
+    }
+    fq = dest / "AliceHelaSupertMNI" / "fastq"
+    assert len(list(fq.iterdir())) == 192
+    assert (fq / "AliceHelaSupertMNIPE20301.1.fastq.gz").is_symlink()
+    assert sorted(p.name for p in dest.iterdir() if not p.name.startswith(".")) == ["AliceHelaSupertMNI"]
 
 
 def test_run_without_strandseq_plate_is_skipped(cfg, seq_root, pipeline_calls):
@@ -152,15 +156,6 @@ def test_run_without_strandseq_plate_is_skipped(cfg, seq_root, pipeline_calls):
     assert pipeline_calls == []
 
 
-def test_illumina_modulo_failure_not_launched_nor_retried(cfg, seq_root, pipeline_calls):
-    make_illumina_run(seq_root / "2026", "2026-12-01-ABCDEFGH1", {"HalfPlatep1": 24})
-    w = RunWatcher(cfg)
-    for _ in range(4):
-        w.run(once=True)
-    assert pipeline_calls == []
-    conn = sqlite3.connect(cfg.state_db)
-    status, error = conn.execute("SELECT status, error FROM runs").fetchone()
-    assert status == "failed" and "not a multiple of 96" in error
 
 
 def test_failed_pipeline_is_retried_up_to_cap(cfg, seq_root, monkeypatch):
@@ -403,15 +398,16 @@ def test_rerun_dry_run_does_not_touch_db(cfg, seq_root, pipeline_calls):
     assert not (dest / ".watcher_complete").exists()
 
 
-def test_rerun_illumina_finds_source_and_sets_genecore(cfg, seq_root, pipeline_calls):
-    make_illumina_run(seq_root / "2026", "2026-04-13-AAJ2CLFM5", {"AliceHelaSupertMNI": 96})
-    dest = cfg.dest_base / "2026-04-13-AAJ2CLFM5"  # does not exist yet
-    res = runner.invoke(app, _rerun_args(cfg, dest, "--config", "reference=hg38"))
+def test_rerun_illumina_finds_source(cfg, seq_root, pipeline_calls):
+    make_illumina_run(seq_root / "2026", "2026-04-13-AAJ2CLFM5", {"AliceHelaSupertMNI": 96, "Tinyp1": 4})
+    dest = cfg.dest_base / "2026-04-13-AAJ2CLFM5"
+    (dest / "AliceHelaSupertMNI" / "fastq").mkdir(parents=True)
+    res = runner.invoke(app, _rerun_args(cfg, dest, "--config", "MultiQC=True"))
     assert res.exit_code == 0, res.output
     ov = pipeline_calls[0]["overrides"]
-    assert ov["genecore"] is True
-    assert ov["genecore_date_folder"] == "2026-04-13-AAJ2CLFM5"
-    assert ov["reference"] == "hg38"
+    assert "genecore" not in ov
+    assert ov["samples_to_process"] == ["AliceHelaSupertMNI"]
+    assert ov["reference"] == "hg38" and ov["MultiQC"] is True
 
 
 def test_rerun_cli_config_wins_and_samples_skip_db_update(cfg, seq_root, pipeline_calls):
