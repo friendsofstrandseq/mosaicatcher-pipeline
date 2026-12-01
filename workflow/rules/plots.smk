@@ -30,27 +30,6 @@ rule plot_mosaic_counts:
         "../scripts/plotting/qc.R"
 
 
-rule divide_pdf:
-    input:
-        "{folder}/{sample}/plots/counts/CountComplete.raw.pdf",
-    output:
-        report(
-            "{folder}/{sample}/plots/counts_raw/{cell}.{i}.pdf",
-            caption="../report/mosaic_counts.rst",
-            category="Mosaic counts cellwise",
-            subcategory="{sample}",
-            labels={"Cell": "{cell}", "Nb": "{i}", "Type": "raw"},
-        ),
-    log:
-        "{folder}/log/{sample}/plots/counts_raw/{cell}.{i}.log",
-    conda:
-        "../envs/mc_base.yaml"
-    resources:
-        mem_mb=get_mem_mb,
-    script:
-        "../scripts/plotting/dividing_pdf.py"
-
-
 rule final_results:
     localrule: True
     input:
@@ -63,100 +42,6 @@ rule final_results:
         "../envs/mc_base.yaml"
     shell:
         "touch {output}"
-
-
-rule plot_SV_consistency_barplot:
-    input:
-        sv_calls=(
-            "{folder}/{sample}/mosaiclassifier/sv_calls/{method}_filter{filter}.tsv"
-        ),
-    output:
-        barplot_bypos=report(
-            "{folder}/{sample}/plots/sv_consistency/{method}_filter{filter}.consistency-barplot-bypos.pdf",
-            category="SV Consistency",
-            subcategory="{sample}",
-            caption="../report/sv_consistency.rst",
-            labels={
-                "Barplot type": "By position",
-                "method": "{method}",
-                "filter": "{filter}",
-            },
-        ),
-        barplot_byaf=report(
-            "{folder}/{sample}/plots/sv_consistency/{method}_filter{filter}.consistency-barplot-byaf.pdf",
-            category="SV Consistency",
-            subcategory="{sample}",
-            caption="../report/sv_consistency.rst",
-            labels={
-                "Barplot type": "By AF",
-                "method": "{method}",
-                "filter": "{filter}",
-            },
-        ),
-    log:
-        "{folder}/log/plot_SV_consistency/{sample}/{method}_filter{filter}.log",
-    conda:
-        "../envs/rtools.yaml"
-    resources:
-        mem_mb=get_mem_mb,
-    script:
-        "../scripts/plotting/sv_consistency_barplot.snakemake.R"
-
-
-rule plot_clustering_position:
-    input:
-        sv_calls=(
-            "{folder}/{sample}/mosaiclassifier/sv_calls/{method}_filter{filter}.tsv"
-        ),
-    output:
-        pdf=report(
-            "{folder}/{sample}/plots/sv_clustering/{method}-filter{filter}-position.pdf",
-            category="SV Clustering",
-            subcategory="{sample}",
-            labels={
-                "method": "{method}",
-                "filter": "{filter}",
-                "Chr size scaled": "False",
-            },
-        ),
-        cluster_order_df="{folder}/{sample}/plots/sv_clustering/clustering_{method}-filter{filter}-position.tsv",
-    log:
-        "{folder}/log/plot_clustering/{sample}/{method}_filter{filter}.log",
-    conda:
-        "../envs/rtools.yaml"
-    resources:
-        mem_mb=get_mem_mb,
-    script:
-        "../scripts/plotting/plot-clustering.R"
-
-
-rule plot_clustering_chromosome:
-    input:
-        sv_calls=(
-            "{folder}/{sample}/mosaiclassifier/sv_calls/{method}_filter{filter}.tsv"
-        ),
-        binbed=ancient(select_binbed),
-        cluster_order_df="{folder}/{sample}/plots/sv_clustering/clustering_{method}-filter{filter}-position.tsv",
-    output:
-        pdf=report(
-            "{folder}/{sample}/plots/sv_clustering/{method}-filter{filter}-chromosome.pdf",
-            category="SV Clustering",
-            subcategory="{sample}",
-            labels={
-                "method": "{method}",
-                "filter": "{filter}",
-                "Chr size scaled": "True",
-            },
-        ),
-    log:
-        "{folder}/log/plot_clustering_chromosome/{sample}/{method}_filter{filter}.log",
-    conda:
-        "../envs/mc_base.yaml"
-    resources:
-        mem_mb=get_mem_mb_2gb,
-        runtime=runtime_per_sample_light,
-    script:
-        "../scripts/plotting/plot-clustering-scale.py"
 
 
 rule plot_SV_calls:

@@ -211,9 +211,8 @@ def get_mem_mb(wildcards, attempt):
 def get_mem_mb_2gb(wildcards, attempt):
     """Per-sample R/Python steps that peak above 1 GB.
 
-    GC_correction 1.57 GB, VST_correction 1.25 GB, plot_clustering_chromosome
-    1.49 GB (2026 max); all three hit OUT_OF_MEMORY at 1 GB on attempt 1 in the
-    test of 2026-11-26. populate_counts_GC peaked at 0.88 GB (90% of 1 GB).
+    GC_correction 1.57 GB, VST_correction 1.25 GB (2026 max); both hit
+    OUT_OF_MEMORY at 1 GB on attempt 1 in the test of 2026-11-26. populate_counts_GC peaked at 0.88 GB (90% of 1 GB).
     -> 2 GB at attempt 1, then 4 -> 8 -> 16 -> 64 GB.
     """
     mem_avail = [2, 4, 8, 16, 64]

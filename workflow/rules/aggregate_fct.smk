@@ -407,10 +407,6 @@ def bsgenome_install(wildcards):
         return "workflow/data/ref_genomes/log/fake_package.ok"
 
 
-def select_binbed(wildcards):
-    return get_bin_bed_file()
-
-
 def select_labels(wildcards):
     if config["strandscape_labels_path"] != "":
         return config["strandscape_labels_path"]
