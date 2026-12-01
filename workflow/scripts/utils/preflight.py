@@ -222,8 +222,25 @@ def check_bsgenome_conda(package, rtools_env_file, prefix):
     )
 
 
+_LS_RC_MARKER = "__preflight_ls_rc="
+
+
+def _bsgenome_unknown(package, why):
+    return Item(
+        "BSgenome",
+        "warn",
+        f"could not check whether {package} is in the image ({why})",
+        hints=["the run continues; install_BSgenome_package fails if it is missing"],
+    )
+
+
 def check_bsgenome_image(package, image):
-    """Look for the package in a cached image; None if apptainer is not usable."""
+    """Look for the package in a cached image; None if apptainer is not usable.
+
+    Only an `ls` that ran inside the container and reported the path missing
+    means "absent" (fail). Any failure of apptainer itself (image not
+    readable, no user namespace, timeout...) is reported as unknown (warn).
+    """
     exe = shutil.which("apptainer") or shutil.which("singularity")
     if exe is None or image is None:
         return None
@@ -235,24 +252,40 @@ def check_bsgenome_image(package, image):
                 image,
                 "sh",
                 "-c",
-                f"ls -d /conda-envs/*/lib/R/library/{package}",
+                f'ls -d /conda-envs/*/lib/R/library/{package}; echo "{_LS_RC_MARKER}$?"',
             ],
             capture_output=True,
             text=True,
             timeout=120,
         )
-    except (subprocess.TimeoutExpired, OSError):
-        return None
-    if r.returncode == 0 and r.stdout.strip():
+    except subprocess.TimeoutExpired:
+        return _bsgenome_unknown(package, "apptainer exec timed out")
+    except OSError as e:
+        return _bsgenome_unknown(package, f"apptainer exec failed: {e}")
+
+    ls_rc = None
+    for line in r.stdout.splitlines():
+        if line.startswith(_LS_RC_MARKER):
+            try:
+                ls_rc = int(line[len(_LS_RC_MARKER) :])
+            except ValueError:
+                pass
+    if ls_rc is None:
+        # The shell inside the container never ran: apptainer itself failed.
+        err = (r.stderr.strip().splitlines() or [f"exit code {r.returncode}"])[-1]
+        return _bsgenome_unknown(package, f"apptainer exec failed: {err[:200]}")
+    if ls_rc == 0:
         return Item("BSgenome", "ok", f"{package} present in the image")
-    return Item(
-        "BSgenome",
-        "fail",
-        f"{package} is not in the image: install_BSgenome_package cannot write into it",
-        hints=[
-            "use the image of a release that ships this package, or the conda profile"
-        ],
-    )
+    if ls_rc == 2 or "No such file" in r.stderr:
+        return Item(
+            "BSgenome",
+            "fail",
+            f"{package} is not in the image: install_BSgenome_package cannot write into it",
+            hints=[
+                "use the image of a release that ships this package, or the conda profile"
+            ],
+        )
+    return _bsgenome_unknown(package, f"ls in the image exited with {ls_rc}")
 
 
 def check_disk(path):

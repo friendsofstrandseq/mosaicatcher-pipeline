@@ -100,13 +100,30 @@ def _preflight_items():
 
 _preflight_mode = str(config.get("preflight", "warn")).lower()
 
+_items = None
 if (
     workflow.is_main_process
     and _preflight_mode != "off"
     and config.get("list_commands") is not True
 ):
-    _items = _preflight_items()
-    _report = _pf.format_report(_items, __version__)
+    try:
+        _items = _preflight_items()
+        _report = _pf.format_report(_items, __version__)
+    except Exception as _e:
+        # A bug in the check itself must not block a run in warn mode.
+        if _preflight_mode == "strict":
+            raise WorkflowError(
+                f"preflight: strict: the check itself failed "
+                f"({type(_e).__name__}: {_e}). Set preflight: warn to run "
+                "without it, and report the error."
+            ) from _e
+        logger.warning(
+            f"preflight: the check itself failed ({type(_e).__name__}: {_e}); "
+            "skipping it, the run continues."
+        )
+        _items = None
+
+if _items is not None:
     _blocking = [
         i for i in _items if i.status == "fail" or (i.status == "todo" and i.cost)
     ]
