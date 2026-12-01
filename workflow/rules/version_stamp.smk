@@ -4,8 +4,10 @@
 # version (and commit, date) that produced the folder. A run of another version
 # on the same folder would re-run finished steps and mix results of two
 # versions: it stops at start unless allow_version_change is set. The stamp is
-# written by `onstart` (real runs only, not dry-runs); a replaced stamp is
-# appended to config/pipeline_version.history.
+# written by `onstart` (real runs only, not dry-runs) and, with
+# allow_version_change, also after a real run with "Nothing to be done" (which
+# skips onstart); a replaced stamp is appended to
+# config/pipeline_version.history.
 
 import datetime
 import subprocess
@@ -129,3 +131,17 @@ if workflow.is_main_process and config["list_commands"] is False:
                 ", ".join(sorted({v for _, v, _ in _version_changes})), __version__
             )
         )
+        # With "Nothing to be done", Snakemake skips onstart: the stamp would
+        # keep the old version and every later run would stop again. Update it
+        # once workflow.execute() has returned, the first point where a dry-run
+        # is known (workflow.dryrun is always False while the Snakefile is
+        # parsed). --lint, --list-*, --dag, --summary... never call execute().
+        _execute_without_stamp = workflow.execute
+
+        def _execute_then_stamp(*args, **kwargs):
+            result = _execute_without_stamp(*args, **kwargs)
+            if not workflow.dryrun:
+                write_version_stamps()
+            return result
+
+        workflow.execute = _execute_then_stamp
