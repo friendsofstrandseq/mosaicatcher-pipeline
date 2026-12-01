@@ -384,10 +384,19 @@ runtime_per_sample_medium = cells_runtime(5, 0.15)
 # Per-sample R/Python steps, <= 6.4 s/cell (counts, plots, segmentation, calls)
 #                                                     -> 5 + 0.1/cell: 15 / 45 / 105
 runtime_per_sample_light = cells_runtime(5, 0.1)
+# plot_SV_calls: one job per (sample, method, filter) plots every chromosome.
+# 24 chromosomes x 69 cells: 3.5 min in one R session (3 s/cell; 24 per-chromosome
+# jobs took 11-14 s each outside Snakemake, 1-2 min each as SLURM jobs in 2026)
+#                                                     -> 10 + 0.15/cell: 24 / 70 / 160
+runtime_plot_sv_calls = cells_runtime(10, 0.15)
 
 # Memory (attempt 1 at 96 / 400 / 1000 cells, GB):
 # populate_counts: 8 OUT_OF_MEMORY at 2 GB in 2026 -> 2 GB + 10 MB/cell: 3 / 6 / 12
 mem_populate_counts = cells_mem_mb(2000, 10, 64000)
+# plot_SV_calls (all chromosomes): MaxRSS 0.34 GB at 69 cells (one chromosome:
+# 0.28 GB; 0.44-0.58 GB per SLURM job in 2026, including the Snakemake job)
+#                                                     -> 1 GB + 5 MB/cell: 1.5 / 3 / 6
+mem_plot_sv_calls = cells_mem_mb(1000, 5, 64000)
 # mosaic_count: MaxRSS 8.1 GB at the 8 GB limit (96 cells)
 #                                                     -> 10 GB + 10 MB/cell: 11 / 14 / 20
 mem_mosaic_count = cells_mem_mb(10000, 10, 256000)

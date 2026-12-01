@@ -57,27 +57,35 @@ rule plot_SV_calls:
         grouptrack=(
             "{folder}/{sample}/mosaiclassifier/postprocessing/group-table/{method}.tsv"
         ),
+    # One job per (sample, method, filter) writes the PDF of every chromosome:
+    # the inputs are read once instead of once per chromosome.
     output:
-        report(
-            "{folder}/{sample}/plots/sv_calls/{method}_filter{filter}/{chrom}.pdf",
-            category="SV Calls",
-            subcategory="{sample}",
-            caption="../report/sv_calls.rst",
-            labels={
-                "method": "{method}",
-                "filter": "{filter}",
-                "Chrom": "{chrom}",
-            },
-        ),
+        [
+            report(
+                "{folder}/{sample}/plots/sv_calls/{method}_filter{filter}/"
+                + chrom
+                + ".pdf",
+                category="SV Calls",
+                subcategory="{sample}",
+                caption="../report/sv_calls.rst",
+                labels={
+                    "method": "{method}",
+                    "filter": "{filter}",
+                    "Chrom": chrom,
+                },
+            )
+            for chrom in config["chromosomes"]
+        ],
     log:
-        "{folder}/log/plot_SV_calls/{sample}/{method}_filter{filter}/{chrom}.log",
+        "{folder}/log/plot_SV_calls/{sample}/{method}_filter{filter}.log",
     conda:
         "../envs/rtools.yaml"
     resources:
-        mem_mb=get_mem_mb,
-        runtime=runtime_per_sample_light,
+        mem_mb=mem_plot_sv_calls,
+        runtime=runtime_plot_sv_calls,
     params:
         chromosomes=lambda wc: ",".join(config["chromosomes"]),
+        pdfs=lambda wc, output: ",".join(output),
     shell:
         """
         Rscript workflow/scripts/plotting/plot-sv-calls.R \
@@ -89,8 +97,8 @@ rule plot_SV_calls:
             calls={input.calls} \
             chromosomes={params.chromosomes} \
             {input.counts} \
-            {wildcards.chrom} \
-            {output} > {log} 2>&1
+            {params.chromosomes} \
+            {params.pdfs} > {log} 2>&1
         """
 
 
