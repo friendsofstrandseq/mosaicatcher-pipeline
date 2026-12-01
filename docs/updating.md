@@ -57,10 +57,11 @@ anything, and proposes:
 - `--config allow_version_change=True` to continue in the same folder on
   purpose (the previous stamp is kept in `config/pipeline_version.history`).
 
-The EMBL apptainer profile sets `rerun-triggers: mtime`: a relaunch completes
-missing outputs, it does not recompute steps whose code, parameters or image
-changed. After changing a parameter on a finished folder, use a new folder or
-`--forcerun <rule>`.
+With `allow_version_change=True`, Snakemake re-runs the steps whose code,
+parameters or image changed in the new version (default `--rerun-triggers`).
+To only complete missing outputs, add `--rerun-triggers mtime` to that run; it
+also skips reruns after a parameter or input change, so do not keep it in a
+profile.
 
 ## Production (STABLE)
 
