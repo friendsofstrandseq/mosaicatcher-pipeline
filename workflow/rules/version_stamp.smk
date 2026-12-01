@@ -117,6 +117,8 @@ def check_folder_versions():
                 "  2. continue in this folder on purpose: --config allow_version_change=True",
                 "     (the stamp is updated, the previous one kept in "
                 "config/{}.history).".format(VERSION_STAMP),
+                "     Steps whose code or params changed in the new version are re-run; "
+                "to only complete missing outputs, add --rerun-triggers mtime.",
             ]
         )
     )
