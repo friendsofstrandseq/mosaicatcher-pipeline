@@ -76,12 +76,16 @@ set-resources:
 # fails ("step creation temporarily disabled", "Unable to create step ...
 # Connection reset by peer").
 #
-# Submission rate: at most 10 jobs per 10 s (60/min, bursts of 10). This fills
-# 150 slots in ~2.5 min, well under the ~6 min median queue wait, so it does
-# not slow runs down; it only flattens the 80-100+/min bursts. NOTE: the former
-# `max-jobs-per-second: 10` was silently IGNORED by the CLI, because
-# --max-jobs-per-timespan defaults to "100/1s" and takes precedence.
-max-jobs-per-timespan: "10/10s"
+# Submission rate: deliberately NOT limited here (the CLI default "100/1s" applies,
+# which in practice never throttles). In Snakemake <= 9.27.2 any limit that
+# actually throttles leaks one timer thread per scheduling round
+# (snakemake/snakemake#4372, fixed on main but not released yet): with "10/10s"
+# a single 384-cell run reached 616 threads on the login node, where each user
+# may have at most 1000 tasks, and one run crashed with "can't start new
+# thread". `jobs: 150` below bounds the load instead. Restore a limit (e.g.
+# "10/10s") only with a Snakemake release that contains #4372. NOTE: the former
+# `max-jobs-per-second: 10` was silently ignored by the CLI (the
+# --max-jobs-per-timespan default takes precedence).
 # Status checks: the plugin queries `sacct --name <run_uuid>` once per cycle; the
 # cycle restarts at slurm-init-seconds-before-status-checks (default 40 s) whenever
 # a job finished and grows by 10 s (up to 180 s) otherwise. 60 s halves the

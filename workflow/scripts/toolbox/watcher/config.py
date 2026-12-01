@@ -22,7 +22,10 @@ logger = logging.getLogger(__name__)
 # (see "Being nice to SLURM" in the docs and the EMBL v9 profiles).
 SAFE_JOBS = 150
 SAFE_LOCAL_CORES = 4
-SAFE_MAX_JOBS_PER_TIMESPAN = "10/10s"
+# Same as the CLI default, which never throttles in practice. A throttling limit
+# leaks scheduler timer threads in Snakemake <= 9.27.2 (snakemake#4372), see the
+# EMBL profiles.
+SAFE_MAX_JOBS_PER_TIMESPAN = "100/1s"
 SAFE_MAX_STATUS_CHECKS_PER_SECOND = 0.1
 SAFE_INIT_SECONDS_BEFORE_STATUS_CHECKS = 60
 
@@ -186,8 +189,9 @@ class PipelineConfig:
 
         # --- SLURM load safety ---
         # Unlike the CLI, the API has no default submission limit (None means
-        # unlimited), so always pass one. "max-jobs-per-timespan" wins over the
-        # deprecated "max-jobs-per-second", as on the command line.
+        # unlimited), so pass the CLI default unless the profile sets one.
+        # "max-jobs-per-timespan" wins over the deprecated "max-jobs-per-second",
+        # as on the command line.
         if "max-jobs-per-timespan" in prof:
             max_jobs_per_timespan = MaxJobsPerTimespan.parse_choice(
                 str(prof["max-jobs-per-timespan"])
