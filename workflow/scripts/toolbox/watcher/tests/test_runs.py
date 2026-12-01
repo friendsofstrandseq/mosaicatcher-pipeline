@@ -253,3 +253,19 @@ def test_illumina_mixed_run_override_groups(seq_root):
         ("mm39", ["PDAC10265wholeCellsp1"]),
     ]
     assert all("genecore" not in g for g in groups)
+
+
+def test_structured_config_goes_to_configfile(tmp_path):
+    """Lists in --config break the sbatch --wrap quoting: they go to a YAML configfile."""
+    import yaml
+    from config import PipelineConfig
+
+    cfg = {"reference": "mm39", "paired_end": True, "samples_to_process": ["A", "B"]}
+    scalars, files = PipelineConfig.split_structured_config(cfg, str(tmp_path / "run"))
+    assert scalars == {"reference": "mm39", "paired_end": True}
+    assert files == [tmp_path / "run" / "config" / "watcher_overrides_mm39.yaml"]
+    assert yaml.safe_load(files[0].read_text()) == {"samples_to_process": ["A", "B"]}
+
+    scalars, files = PipelineConfig.split_structured_config({"reference": "hg38"}, str(tmp_path / "x"))
+    assert scalars == {"reference": "hg38"} and files == []
+    assert not (tmp_path / "x").exists()

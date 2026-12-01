@@ -117,6 +117,33 @@ class PipelineConfig:
         """Override in subclass to connect to LIMS/API for per-run config."""
         return {}
 
+    @staticmethod
+    def split_structured_config(config: dict, data_location: str) -> tuple[dict, list[Path]]:
+        """Move list/dict config values into a YAML configfile.
+
+        Snakemake copies --config values into the sbatch --wrap command of every
+        SLURM job. A list such as samples_to_process=['A', 'B'] contains quotes
+        and a space, and breaks the quoting ("sbatch: error: Script arguments not
+        permitted with --wrap option"). Configfiles are passed by path instead.
+        Values passed via --config win over configfiles, so the structured keys
+        are dropped from the returned dict and the file holds their final value.
+        """
+        structured = {k: v for k, v in config.items() if isinstance(v, (list, tuple, dict))}
+        if not structured:
+            return config, []
+        scalars = {k: v for k, v in config.items() if k not in structured}
+        cfg_dir = Path(data_location) / "config"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        ref = config.get("reference", "default")
+        path = cfg_dir / f"watcher_overrides_{ref}.yaml"
+        with open(path, "w") as f:
+            yaml.safe_dump(
+                {k: list(v) if isinstance(v, tuple) else v for k, v in structured.items()},
+                f,
+                default_flow_style=False,
+            )
+        return scalars, [path]
+
     def execute_pipeline(
         self,
         data_location: str,
@@ -160,6 +187,7 @@ class PipelineConfig:
         config.update(run_overrides or {})
         config["data_location"] = data_location
         config.update(self.fetch_overrides(run_id))
+        config, extra_configfiles = self.split_structured_config(config, data_location)
 
         # --- Resources ---
         default_resources_list = prof.get("default-resources", [])
@@ -202,7 +230,7 @@ class PipelineConfig:
                     overwrite_resources=overwrite_resources,
                 ),
                 config_settings=ConfigSettings(
-                    configfiles=[self.pipeline_dir / self.configfile],
+                    configfiles=[self.pipeline_dir / self.configfile, *extra_configfiles],
                     config=config,
                 ),
                 deployment_settings=DeploymentSettings(
