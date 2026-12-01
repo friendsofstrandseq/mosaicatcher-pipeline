@@ -116,7 +116,8 @@ class AvitiWatcher:
     """Watches for new AVITI sequencing runs and launches the pipeline."""
 
     MAX_RETRIES = 3
-    # Wait before retrying a failed run: 1 h, then 2 h, then 4 h. A run that fails
+    # Wait before retrying a failed run: 1 h, then 2 h (MAX_RETRIES = 3 attempts
+    # in total). A run that fails
     # for a systematic reason (bad partition, broken environment, ...) used to be
     # relaunched at the next poll; on 2026-11-23 three back-to-back launches of
     # the same run submitted 8,622 jobs that all failed within 85 min.
@@ -428,19 +429,23 @@ class AvitiWatcher:
             return True
         except Exception as e:
             logger.exception("Pipeline failed for %s", info.run_id)
-            row = self._conn.execute(
-                "SELECT retry_count FROM runs WHERE run_id = ?",
-                (info.run_id,),
-            ).fetchone()
-            retry_count = (row["retry_count"] if row else 0) + 1
-            self._set_status(
-                info.run_id,
-                "failed",
-                error=str(e),
-                retry_count=retry_count,
-                failed_at=datetime.now(timezone.utc).isoformat(),
-            )
+            self._mark_failed(info.run_id, str(e))
             return False
+
+    def _mark_failed(self, run_id: str, error: str):
+        """Record a failure with its retry count and time (drives the retry backoff)."""
+        row = self._conn.execute(
+            "SELECT retry_count FROM runs WHERE run_id = ?",
+            (run_id,),
+        ).fetchone()
+        retry_count = (row["retry_count"] if row else 0) + 1
+        self._set_status(
+            run_id,
+            "failed",
+            error=error,
+            retry_count=retry_count,
+            failed_at=datetime.now(timezone.utc).isoformat(),
+        )
 
     def _retry_due(self, row) -> bool:
         """True when a failed run has waited long enough to be retried."""
@@ -485,7 +490,7 @@ class AvitiWatcher:
             dest = self.reorganise_run(info)
         except Exception as e:
             logger.exception("Reorganisation failed for %s", info.run_id)
-            self._set_status(info.run_id, "failed", error=f"reorganise: {e}")
+            self._mark_failed(info.run_id, f"reorganise: {e}")
             return
 
         self._set_status(info.run_id, "reorganized", dest_path=str(dest))

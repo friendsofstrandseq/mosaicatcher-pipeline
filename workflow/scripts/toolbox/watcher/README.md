@@ -99,15 +99,16 @@ python watcher.py status
 
 - Submission rate, status-check cadence, `jobs` and `local-cores` come from the
   profile (`max-jobs-per-timespan`, `slurm-init-seconds-before-status-checks`,
-  ...). Missing keys fall back to safe values (10 jobs/10 s, 150 jobs, 4 local
-  cores), never to the unlimited API defaults.
+  ...). Missing keys fall back to the CLI defaults rather than the unlimited API
+  defaults (100 jobs/1 s, which never throttles in practice), 150 jobs and 16
+  local cores.
 - Run slots: at most `--max-concurrent-runs` pipelines (default 2) submit to
   SLURM at the same time, counted over every `watch` and `rerun` process of the
   user (flock()ed files in `~/.mosaicatcher-watcher/run_slots/`, released by the
   kernel even if a process is killed). A further `rerun` waits for a free slot.
   Dry runs do not take a slot.
-- Failed runs are retried after 1 h, 2 h, then 4 h (`MAX_RETRIES = 3`), not at
-  the next poll.
+- A failed run is retried twice, after 1 h then 2 h (`MAX_RETRIES = 3`
+  attempts in total), not at the next poll. A failed reorganisation counts too.
 
 ## State
 
