@@ -122,8 +122,10 @@ local-storage-prefix: /tmp/snakemake/local-storage
 # Local rules run on the login node, where each user may have at most 1000
 # tasks (systemd TasksMax); several controllers with 128 local cores each hit
 # "fork: Resource temporarily unavailable". Local rules are tiny (config files,
-# symlinks, text merges): 4 parallel ones are plenty.
-local-cores: 4
+# symlinks, text merges), but some run once per cell (symlink_selected_bam,
+# ~2-3 s each including Snakemake overhead) and become ready together: with 4
+# they added ~5 min per 384 cells, with 16 ~1 min, for ~50 extra tasks.
+local-cores: 16
 latency-wait: 60 # Time in seconds to wait for filesystems to catch up (GPFS / BeeGFS)
 # Jobs in flight (pending + running) per run. The backfill scheduler only looks
 # at 50 jobs per user and partition (bf_max_job_user_part=50, i.e. 100 over

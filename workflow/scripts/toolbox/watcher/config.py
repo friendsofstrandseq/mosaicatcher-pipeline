@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 # SLURM load safety defaults, used when the profile does not set the key
 # (see "Being nice to SLURM" in the docs and the EMBL v9 profiles).
 SAFE_JOBS = 150
-SAFE_LOCAL_CORES = 4
+SAFE_LOCAL_CORES = 16
 # Same as the CLI default, which never throttles in practice. A throttling limit
 # leaks scheduler timer threads in Snakemake <= 9.27.2 (snakemake#4372), see the
 # EMBL profiles.
