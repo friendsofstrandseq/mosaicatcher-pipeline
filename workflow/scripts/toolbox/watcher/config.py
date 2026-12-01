@@ -1,4 +1,4 @@
-"""PipelineConfig dataclass for the AVITI run watcher.
+"""PipelineConfig dataclass for the sequencing run watcher (AVITI + Illumina).
 
 Loads execution settings from a Snakemake v9 profile YAML so the profile
 remains the single source of truth. Only watcher-specific settings and
@@ -23,6 +23,10 @@ def _expand_user_vars(value):
     return value
 
 
+def _current_year() -> int:
+    return datetime.now().year
+
+
 def _load_profile(profile_path: Path) -> dict:
     """Load and return a Snakemake profile YAML."""
     with open(profile_path) as f:
@@ -42,8 +46,11 @@ class PipelineConfig:
     watch_dir: Path = Path("/g/korbel/STOCKS/Data/Assay/sequencing")
     dest_base: Path = Path("/g/korbel/STOCKS_WF/mosaicatcher-pipeline")
     poll_interval: int = 300  # seconds between scans
-    year: int = field(default_factory=lambda: datetime.now().year)
-    run_pattern: str = r"^\d{4}-\d{2}-\d{2}_AV\d+_.+$"
+    # First year folder to scan. Every year from since_year to the current year is
+    # scanned, and the current year is re-read on every scan (no restart in January).
+    since_year: int = 2025
+    # Plates with fewer libraries are not Strand-seq plates (bulk, test libraries).
+    min_libs_per_plate: int = 16
 
     # --- Pipeline settings ---
     pipeline_dir: Path = Path(
@@ -62,6 +69,19 @@ class PipelineConfig:
     @property
     def profile_path(self) -> Path:
         return self.pipeline_dir / self.profile
+
+    def years_to_scan(self) -> list[int]:
+        return list(range(self.since_year, _current_year() + 1))
+
+    def default_modulo(self) -> int:
+        """Pipeline's default_modulo (genecore mode file-count check)."""
+        if "default_modulo" in self.config_overrides:
+            return int(self.config_overrides["default_modulo"])
+        try:
+            with open(self.pipeline_dir / self.configfile) as f:
+                return int((yaml.safe_load(f) or {}).get("default_modulo", 96))
+        except (OSError, ValueError, TypeError, yaml.YAMLError):
+            return 96
 
     # Pipeline config overrides (merged on top of profile's config section).
     # Booleans must be real bool values: the pipeline uses `is True` / `is False`
@@ -91,11 +111,16 @@ class PipelineConfig:
         return {}
 
     def execute_pipeline(
-        self, data_location: str, dry_run: bool = False, nolock: bool = False
+        self,
+        data_location: str,
+        dry_run: bool = False,
+        nolock: bool = False,
+        run_overrides: dict | None = None,
     ) -> bool:
         """Run pipeline via Snakemake v9 Python API.
 
-        All execution settings are read from the profile YAML.
+        All execution settings are read from the profile YAML. Config is merged
+        as: profile config < config_overrides < run_overrides < fetch_overrides.
         Returns True on success.
         """
         import immutables
@@ -125,6 +150,7 @@ class PipelineConfig:
         run_id = Path(data_location).name
         config = dict(prof.get("config", {}))
         config.update(self.config_overrides)
+        config.update(run_overrides or {})
         config["data_location"] = data_location
         config.update(self.fetch_overrides(run_id))
 

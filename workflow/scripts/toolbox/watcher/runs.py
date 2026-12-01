@@ -1,0 +1,317 @@
+"""Run detection and Strand-seq plate classification for the run watcher.
+
+Pure filesystem logic, no Snakemake or CLI dependency, so it can be unit tested.
+
+Two sequencing platforms land in ``{watch_dir}/{year}/``:
+
+* AVITI   ``2026-03-07_AV233002_Hasenfeld_2441597930/Samples/<tech>/<cell>/<cell>_R1.fastq.gz``
+* Illumina (Genecore) ``2026-04-13-AAJ2CLFM5/<FC>_..._lane1<plate><PE20|iTRU><idx><nn>_1_sequence.txt.gz``
+  plus ``<FC>_lane1.json`` holding the Genecore ``applicationname`` of each library.
+
+Runs carry Strand-seq plates and, sometimes, other assays (SMART-seq, PTA,
+sci-L3, AmpliSeq, RNA, bulk libraries). Only Strand-seq plates are kept.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+AVITI = "aviti"
+ILLUMINA = "illumina"
+
+AVITI_RUN_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_AV\d+_.+$")
+ILLUMINA_RUN_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-[A-Za-z0-9-]+$")
+
+# AVITI bcl-convert places these folders alongside the technician folder under
+# Samples/. They contain QC reports and unassigned reads, not sample data.
+NON_SAMPLE_SUBDIRS = {"Genecore_QC", "Unassigned"}
+
+# Same pattern as HandleInput.handle_input_data_genecore in workflow/rules/common.smk.
+# Keep them identical: group(2) is the sample name the pipeline will use, so the
+# plate names we pass in samples_to_process must come from the same regex.
+GENECORE_FILE_RE = re.compile(r"(.*_lane1)(.*?)(iTRU|PE20)(.*?)(\d{2})(?:_1_|_2_)")
+# Same split applied to the library keys of <FC>_lane1.json (no "_lane1" prefix there).
+GENECORE_LIBRARY_RE = re.compile(r"^(.*?)(iTRU|PE20)(.*?)(\d{2})$")
+
+# Plate names of non-Strand-seq assays. A bare "rna" is not used on purpose:
+# Strand-seq plates of gRNA-transfected cells are named e.g. "HelagRNA13p1".
+# PTA is matched case-sensitively so names like "BJ5TACTRL" are not caught.
+EXCLUDED_PLATE_NAME_RE = re.compile(r"(?i:smart|scil3|ampli|rna-?seq)|PTA")
+# Genecore applicationname of non-Strand-seq libraries ("AmpliSeq", "RNA-Seq",
+# "gRNA-20 bases"...). Strand-seq comes as "Strand-Seq" or "De Novo-Seq".
+EXCLUDED_APPLICATION_RE = re.compile(r"(?i)ampli|rna|smart|pta|scil")
+
+DEFAULT_MIN_LIBS_PER_PLATE = 16
+DEFAULT_MODULO = 96
+
+
+def _load_split_sample_and_index():
+    """Load the AVITI cell-folder splitter from reorganise_data (single source of truth).
+
+    Loaded under a private module name so it does not shadow the
+    ``reoganise_aviti_data`` module that watcher.py imports from pipeline_dir.
+    """
+    path = (
+        Path(__file__).resolve().parent.parent
+        / "reorganise_data"
+        / "reoganise_aviti_data.py"
+    )
+    spec = importlib.util.spec_from_file_location("_watcher_reorganise_aviti", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module._split_sample_and_index
+
+
+split_sample_and_index = _load_split_sample_and_index()
+
+
+# ---------------------------------------------------------------------------
+# Run folders
+# ---------------------------------------------------------------------------
+def detect_platform(folder_name: str) -> str | None:
+    if AVITI_RUN_RE.match(folder_name):
+        return AVITI
+    if ILLUMINA_RUN_RE.match(folder_name):
+        return ILLUMINA
+    return None
+
+
+@dataclass
+class RunInfo:
+    """A sequencing run folder.
+
+    AVITI:    2026-03-07_AV233002_Hasenfeld_2441597930 -> run_id 2026-03-07_AV233002
+    Illumina: 2026-04-13-AAJ2CLFM5                     -> run_id 2026-04-13-AAJ2CLFM5
+    """
+
+    folder_name: str
+    source_path: Path
+
+    def __post_init__(self):
+        self.source_path = Path(self.source_path)
+        platform = detect_platform(self.folder_name)
+        if platform is None:
+            raise ValueError(f"Not a sequencing run folder: {self.folder_name}")
+        self.platform = platform
+
+    @classmethod
+    def from_path(cls, path: Path) -> "RunInfo | None":
+        path = Path(path)
+        if detect_platform(path.name) is None:
+            return None
+        return cls(folder_name=path.name, source_path=path)
+
+    @property
+    def date(self) -> str:
+        return self.folder_name[:10]
+
+    @property
+    def run_id(self) -> str:
+        if self.platform == AVITI:
+            return "_".join(self.folder_name.split("_")[:2])
+        return self.folder_name
+
+    @property
+    def samples_dir(self) -> Path:
+        """AVITI: technician subfolder under Samples/, ignoring metadata folders."""
+        samples_root = self.source_path / "Samples"
+        if not samples_root.exists():
+            return samples_root
+        subdirs = [
+            d
+            for d in samples_root.iterdir()
+            if d.is_dir() and d.name not in NON_SAMPLE_SUBDIRS
+        ]
+        if len(subdirs) == 1:
+            return subdirs[0]
+        return samples_root
+
+
+def years_to_scan(since_year: int, current_year: int) -> list[int]:
+    return list(range(since_year, current_year + 1))
+
+
+# ---------------------------------------------------------------------------
+# Plates
+# ---------------------------------------------------------------------------
+@dataclass
+class PlateStats:
+    n_libs: int = 0
+    n_files: int = 0
+    paired: bool = False
+    cell_entries: list[str] = field(default_factory=list)  # AVITI cell folders
+    applications: set[str] = field(default_factory=set)  # Illumina only
+
+
+def _aviti_plates(info: RunInfo) -> dict[str, PlateStats]:
+    plates: dict[str, PlateStats] = {}
+    root = info.samples_dir
+    if not root.is_dir():
+        return plates
+    for entry in sorted(root.iterdir()):
+        if not entry.is_dir() or entry.name in NON_SAMPLE_SUBDIRS:
+            continue
+        plate, index = split_sample_and_index(entry.name)
+        if index is None or not plate:
+            continue
+        stats = plates.setdefault(plate, PlateStats())
+        fastqs = [f.name for f in entry.iterdir() if f.name.endswith(".fastq.gz")]
+        stats.n_libs += 1
+        stats.n_files += len(fastqs)
+        stats.paired = stats.paired or any("_R2.fastq.gz" in f for f in fastqs)
+        stats.cell_entries.append(entry.name)
+    return plates
+
+
+def _illumina_applications(run_dir: Path) -> dict[str, set[str]]:
+    """Map plate -> Genecore applicationnames, read from <FC>_lane*.json."""
+    apps: dict[str, set[str]] = {}
+    for js in sorted(run_dir.glob("*_lane*.json")):
+        if js.name.endswith("_clean.json"):
+            continue
+        try:
+            data = json.loads(js.read_text())
+            for run in data.get("data", []):
+                for lane in run.get("lanes", []):
+                    for lib, meta in (lane.get("samples") or {}).items():
+                        m = GENECORE_LIBRARY_RE.match(lib)
+                        if not m:
+                            continue
+                        app = (meta or {}).get("applicationname")
+                        if app:
+                            apps.setdefault(m.group(1), set()).add(app)
+        except (OSError, ValueError, AttributeError):
+            continue
+    return apps
+
+
+def _illumina_plates(info: RunInfo) -> dict[str, PlateStats]:
+    plates: dict[str, PlateStats] = {}
+    if not info.source_path.is_dir():
+        return plates
+    cells: dict[str, set[tuple[str, str]]] = {}
+    for f in sorted(p.name for p in info.source_path.iterdir()):
+        if not f.endswith(".txt.gz"):
+            continue
+        m = GENECORE_FILE_RE.search(f)
+        if not m:
+            continue
+        plate = m.group(2)
+        stats = plates.setdefault(plate, PlateStats())
+        stats.n_files += 1
+        stats.paired = stats.paired or "_2_sequence" in f
+        cells.setdefault(plate, set()).add((m.group(4), m.group(5)))
+    for plate, stats in plates.items():
+        stats.n_libs = len(cells[plate])
+    for plate, app in _illumina_applications(info.source_path).items():
+        if plate in plates:
+            plates[plate].applications |= app
+    return plates
+
+
+def list_plates(info: RunInfo) -> dict[str, PlateStats]:
+    if info.platform == AVITI:
+        return _aviti_plates(info)
+    return _illumina_plates(info)
+
+
+@dataclass
+class RunPlan:
+    platform: str
+    plates: dict[str, PlateStats]
+    kept: list[str]
+    excluded: dict[str, str]
+    paired_end: bool
+    modulo_errors: list[str]
+
+    @property
+    def modulo_ok(self) -> bool:
+        return not self.modulo_errors
+
+    def summary(self) -> str:
+        kept = ", ".join(self.kept) or "-"
+        excl = "; ".join(f"{p}: {r}" for p, r in sorted(self.excluded.items())) or "-"
+        return f"kept=[{kept}] excluded=[{excl}]"
+
+    def to_json(self) -> str:
+        return json.dumps(
+            {
+                "kept": self.kept,
+                "excluded": self.excluded,
+                "paired_end": self.paired_end,
+                "libs": {p: s.n_libs for p, s in sorted(self.plates.items())},
+            }
+        )
+
+
+def exclusion_reason(plate: str, stats: PlateStats, min_libs: int) -> str | None:
+    m = EXCLUDED_PLATE_NAME_RE.search(plate)
+    if m:
+        return f"non-Strand-seq name ({m.group(0)})"
+    bad_apps = sorted(a for a in stats.applications if EXCLUDED_APPLICATION_RE.search(a))
+    if bad_apps:
+        return f"applicationname {', '.join(bad_apps)}"
+    if stats.n_libs < min_libs:
+        return f"{stats.n_libs} libraries (< {min_libs})"
+    return None
+
+
+def classify_run(
+    info: RunInfo,
+    min_libs: int = DEFAULT_MIN_LIBS_PER_PLATE,
+    default_modulo: int = DEFAULT_MODULO,
+) -> RunPlan:
+    plates = list_plates(info)
+    kept, excluded = [], {}
+    for plate, stats in sorted(plates.items()):
+        reason = exclusion_reason(plate, stats, min_libs)
+        if reason:
+            excluded[plate] = reason
+        else:
+            kept.append(plate)
+
+    paired_end = all(plates[p].paired for p in kept) if kept else True
+
+    # Genecore mode checks the file count of every plate it finds (also those
+    # left out of samples_to_process) and raises if it is not a multiple of
+    # default_modulo. Catch it here with a readable message.
+    modulo_errors = []
+    if info.platform == ILLUMINA:
+        modulo_errors = [
+            f"{p}: {s.n_files} files (not a multiple of {default_modulo})"
+            for p, s in sorted(plates.items())
+            if s.n_files % default_modulo != 0
+        ]
+
+    return RunPlan(
+        platform=info.platform,
+        plates=plates,
+        kept=kept,
+        excluded=excluded,
+        paired_end=paired_end,
+        modulo_errors=modulo_errors,
+    )
+
+
+def run_overrides(plan: RunPlan, info: RunInfo) -> dict:
+    """Pipeline config overrides for this run (merged on top of config_overrides)."""
+    overrides = {
+        "samples_to_process": list(plan.kept),
+        "paired_end": plan.paired_end,
+    }
+    if info.platform == ILLUMINA:
+        # Native genecore mode: the pipeline reads FASTQs from
+        # {genecore_prefix}/{genecore_date_folder} and writes to
+        # {parent of data_location}/{genecore_date_folder}.
+        overrides.update(
+            {
+                "genecore": True,
+                "genecore_prefix": str(info.source_path.parent),
+                "genecore_date_folder": info.folder_name,
+            }
+        )
+    return overrides

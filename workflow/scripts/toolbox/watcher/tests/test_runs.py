@@ -1,0 +1,198 @@
+"""Run detection and Strand-seq plate classification (runs.py)."""
+
+import pytest
+
+from conftest import make_aviti_run, make_illumina_run
+from runs import (
+    AVITI,
+    ILLUMINA,
+    EXCLUDED_PLATE_NAME_RE,
+    PlateStats,
+    RunInfo,
+    classify_run,
+    detect_platform,
+    exclusion_reason,
+    run_overrides,
+    years_to_scan,
+)
+
+
+@pytest.mark.parametrize(
+    "folder, platform, run_id",
+    [
+        ("2026-03-07_AV233002_Hasenfeld_2441597930", AVITI, "2026-03-07_AV233002"),
+        ("2025-04-23_AV233002_Benito_2410470138", AVITI, "2025-04-23_AV233002"),
+        ("2026-04-13-AAJ2CLFM5", ILLUMINA, "2026-04-13-AAJ2CLFM5"),
+        ("2025-01-31-HMVHVAFX7", ILLUMINA, "2025-01-31-HMVHVAFX7"),
+        ("2026-06-08-SC2136969-SC3", ILLUMINA, "2026-06-08-SC2136969-SC3"),
+    ],
+)
+def test_detect_platform_and_run_id(tmp_path, folder, platform, run_id):
+    assert detect_platform(folder) == platform
+    info = RunInfo.from_path(tmp_path / folder)
+    assert info.platform == platform
+    assert info.run_id == run_id
+
+
+@pytest.mark.parametrize(
+    "folder", ["README.txt", "2026-03-07", "old_runs", "2026-03-07_AV233002", "2026_03_07-X"]
+)
+def test_non_run_folders_are_ignored(tmp_path, folder):
+    assert detect_platform(folder) is None
+    assert RunInfo.from_path(tmp_path / folder) is None
+
+
+def test_years_to_scan_includes_current_year():
+    assert years_to_scan(2025, 2026) == [2025, 2026]
+    assert years_to_scan(2025, 2027) == [2025, 2026, 2027]
+    assert years_to_scan(2026, 2026) == [2026]
+
+
+# Plate names seen in 2025-2026 runs on seneca.
+STRANDSEQ_PLATES = [
+    "AliceHelaSupertBIBR10DMNI",
+    "AliceMCF10AALT17Dctrlp1",
+    "BostonRPE1WTp53mixedPlatep1",
+    "RPE1WTMCF10AWTmixedPlateNuclearFractionp1p1",
+    "BJ5TACTRLs2p1",
+    "IMR90MNIp1",
+    "MAGICBJ5aMNIp1",
+    "ckaml4187resortp1",
+    "HelagRNA13p1",
+    "OrlenaHeLagRNA4p2",
+    "HelaNogRNAp1",
+    "NikMKNchromophagySistersp1",
+    "MKN_chromophagy_030326",
+    "PDAC652l",
+    "ColucciEZH2KOHOx9A30dp1",
+    "MarinaPellmanBostonRPE1p53koInducedMNIp1",
+]
+NON_STRANDSEQ_PLATES = [
+    "EvaWholeCellsAndNucleiMCF10ARPE1SMARTStrandSeqp1",
+    "mixMCF10ARPE1p1_SMARTStrandSeq_UDISet2_SC",
+    "PTAUV",
+    "PTAnonUV",
+    "sciL3RPE1p1",
+    "AmpliSeqPanelp1",
+    "MCF10ARNAseqp1",
+    "HeLaRNA-seqp1",
+]
+
+
+@pytest.mark.parametrize("plate", STRANDSEQ_PLATES)
+def test_strandseq_plate_names_are_kept(plate):
+    assert EXCLUDED_PLATE_NAME_RE.search(plate) is None
+    assert exclusion_reason(plate, PlateStats(n_libs=96), 16) is None
+
+
+@pytest.mark.parametrize("plate", NON_STRANDSEQ_PLATES)
+def test_non_strandseq_plate_names_are_excluded(plate):
+    assert "non-Strand-seq name" in exclusion_reason(plate, PlateStats(n_libs=96), 16)
+
+
+@pytest.mark.parametrize(
+    "app, excluded",
+    [
+        ("De Novo-Seq", False),
+        ("Strand-Seq", False),
+        ("AmpliSeq", True),
+        ("gRNA-20 bases", True),
+        ("RNA-Seq", True),
+    ],
+)
+def test_application_filter(app, excluded):
+    reason = exclusion_reason("SomePlatep1", PlateStats(n_libs=96, applications={app}), 16)
+    assert (reason is not None) == excluded
+
+
+def test_min_libs_threshold():
+    assert exclusion_reason("Platep1", PlateStats(n_libs=24), 16) is None
+    assert exclusion_reason("Platep1", PlateStats(n_libs=16), 16) is None
+    assert "8 libraries" in exclusion_reason("Platep1", PlateStats(n_libs=8), 16)
+
+
+def test_classify_aviti_run(seq_root):
+    run = make_aviti_run(
+        seq_root / "2025",
+        "2025-08-01_AV233002_Benito_2450528397",
+        {"MarinaFixedRPE1withMAGICp2": 96, "NikMKNchromophagySistersp1": 24, "Tinyp1": 8},
+        extra_dirs=("Treated", "Untreated"),
+    )
+    plan = classify_run(RunInfo.from_path(run))
+    assert plan.kept == ["MarinaFixedRPE1withMAGICp2", "NikMKNchromophagySistersp1"]
+    assert set(plan.excluded) == {"Tinyp1"}
+    assert plan.paired_end is True
+    assert plan.plates["MarinaFixedRPE1withMAGICp2"].n_libs == 96
+    assert len(plan.plates["NikMKNchromophagySistersp1"].cell_entries) == 24
+    assert plan.modulo_ok  # only checked for Illumina
+
+
+def test_classify_aviti_run_without_indexed_libraries(seq_root):
+    run = make_aviti_run(
+        seq_root / "2026", "2026-05-29_AV233002_Benito_2539678515", {},
+        extra_dirs=("Treated", "Untreated"),
+    )
+    plan = classify_run(RunInfo.from_path(run))
+    assert plan.kept == [] and plan.plates == {}
+
+
+def test_single_end_aviti_run(seq_root):
+    run = make_aviti_run(
+        seq_root / "2026", "2026-07-13_AV233002_Benito_2545418691",
+        {"AliceHeLaSuperTMNIp1": 96}, paired=False,
+    )
+    plan = classify_run(RunInfo.from_path(run))
+    assert plan.kept == ["AliceHeLaSuperTMNIp1"]
+    assert plan.paired_end is False
+    assert run_overrides(plan, RunInfo.from_path(run))["paired_end"] is False
+
+
+def test_classify_illumina_run_and_genecore_overrides(seq_root):
+    run = make_illumina_run(
+        seq_root / "2026", "2026-04-13-AAJ2CLFM5",
+        {"AliceHelaSupertBIBR10DMNI": 96, "AliceHelaSupertMNI": 96},
+    )
+    info = RunInfo.from_path(run)
+    plan = classify_run(info)
+    assert plan.kept == ["AliceHelaSupertBIBR10DMNI", "AliceHelaSupertMNI"]
+    assert plan.plates["AliceHelaSupertMNI"].n_libs == 96
+    assert plan.plates["AliceHelaSupertMNI"].n_files == 192  # .md5 not counted
+    assert plan.plates["AliceHelaSupertMNI"].applications == {"De Novo-Seq"}
+    assert plan.modulo_ok
+
+    ov = run_overrides(plan, info)
+    assert ov == {
+        "samples_to_process": ["AliceHelaSupertBIBR10DMNI", "AliceHelaSupertMNI"],
+        "paired_end": True,
+        "genecore": True,
+        "genecore_prefix": str(seq_root / "2026"),
+        "genecore_date_folder": "2026-04-13-AAJ2CLFM5",
+    }
+
+
+def test_illumina_application_filter_per_plate(seq_root):
+    run = make_illumina_run(
+        seq_root / "2025", "2025-03-24-HK7V5AFX7",
+        {"KarinGraz353R273HWTp3": 96, "PanelLibp1": 48},
+        application={"KarinGraz353R273HWTp3": "Strand-Seq", "PanelLibp1": "AmpliSeq"},
+    )
+    plan = classify_run(RunInfo.from_path(run))
+    assert plan.kept == ["KarinGraz353R273HWTp3"]
+    assert "AmpliSeq" in plan.excluded["PanelLibp1"]
+
+
+def test_illumina_bulk_run_has_no_plate(seq_root):
+    run = make_illumina_run(
+        seq_root / "2026", "2026-11-18-AAJGMV3M5", {},
+        bulk_files=("parentA", "parentB", "setAamplif"),
+    )
+    plan = classify_run(RunInfo.from_path(run))
+    assert plan.kept == [] and plan.plates == {}
+
+
+def test_illumina_modulo_error(seq_root):
+    run = make_illumina_run(seq_root / "2026", "2026-12-01-ABCDEFGH1", {"HalfPlatep1": 24})
+    plan = classify_run(RunInfo.from_path(run), default_modulo=96)
+    assert plan.kept == ["HalfPlatep1"]
+    assert not plan.modulo_ok
+    assert "48 files" in plan.modulo_errors[0]

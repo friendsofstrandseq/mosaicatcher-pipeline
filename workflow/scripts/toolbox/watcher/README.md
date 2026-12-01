@@ -1,13 +1,33 @@
-# AVITI Run Watcher
+# Sequencing Run Watcher (AVITI + Illumina)
 
-Monitors `/g/korbel/STOCKS/Data/Assay/sequencing/` for new AVITI runs, reorganises FASTQs, and launches MosaiCatcher via Snakemake v9 Python API.
+Monitors `/g/korbel/STOCKS/Data/Assay/sequencing/{year}/` for every year since `--since-year`, keeps the Strand-seq plates of each new run and launches MosaiCatcher via the Snakemake v9 Python API.
+
+| Platform | Run folder | How the pipeline gets the FASTQs | Output |
+|----------|------------|----------------------------------|--------|
+| AVITI | `2026-03-07_AV233002_Hasenfeld_2441597930` | symlinked by the watcher into `{plate}/fastq/` | `{dest-base}/2026-03-07_AV233002` |
+| Illumina (Genecore) | `2026-04-13-AAJ2CLFM5` | pipeline's native genecore mode (`genecore=True`, `genecore_prefix`, `genecore_date_folder`) | `{dest-base}/2026-04-13-AAJ2CLFM5` |
 
 ## Quick Start
 
 ```bash
+# Check first, without side effects:
+python watcher.py watch --since-year 2025 --once --dry-run
+
 # Run in tmux/screen:
-python watcher.py watch --year 2026
+python watcher.py watch --since-year 2025
 ```
+
+## Strand-seq filter
+
+A plate is the part of a library name before its index (`PE20…`, `iTRU…`). A plate is left out when:
+
+- its name matches `smart`, `scil3`, `ampli`, `rna-seq`/`rnaseq` (any case) or `PTA`. A bare `rna` is not used, because Strand-seq plates of gRNA-transfected cells are named `…gRNA…`;
+- (Illumina) its Genecore `applicationname` (`<FC>_lane1.json`) matches `ampli|rna|smart|pta|scil`. "De Novo-Seq" and "Strand-Seq" pass;
+- it has fewer than `--min-libs-per-plate` libraries (default 16).
+
+Library folders without an index (bulk libraries, `Treated`/`Untreated`…) are not plates. A run with no plate left is recorded as `skipped` and never launched. The kept plates go to the pipeline as `samples_to_process`. A run without any `_R2` read gets `paired_end=False`.
+
+For Illumina, genecore mode fails if a plate's file count is not a multiple of `default_modulo` (96). The watcher checks this beforehand and records the run as `failed` with the reason, without launching it.
 
 ## Commands
 
@@ -19,18 +39,28 @@ python watcher.py watch [OPTIONS]
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--pipeline-dir` | (repo root) | Pipeline repository directory |
+| `--pipeline-dir` | (DEV checkout) | Pipeline repository directory |
 | `--profile` | `workflow/snakemake_profiles/.../slurm_EMBL_apptainer/config.v9+.yaml` | Snakemake profile, relative to pipeline-dir |
 | `--configfile` | `config/config.yaml` | Pipeline config, relative to pipeline-dir |
 | `--watch-dir` | `/g/korbel/STOCKS/Data/Assay/sequencing` | Sequencing directory to monitor |
-| `--dest-base` | `/g/korbel/STOCKS_WF/mosaicatcher-pipeline` | Destination for reorganised data |
-| `--year` | current year | Year folder to watch |
+| `--dest-base` | `/g/korbel/STOCKS_WF/mosaicatcher-pipeline` | Destination for pipeline outputs |
+| `--since-year` | `2025` | First year folder scanned; all years up to the current one are scanned (re-read on every cycle) |
+| `--min-libs-per-plate` | `16` | Smaller plates are not processed |
 | `--poll-interval` | `300` | Seconds between scan cycles |
 | `--state-db` | `~/.mosaicatcher-watcher/watcher.db` | SQLite state database |
 | `--config KEY=VALUE` | — | Override pipeline config (repeatable) |
-| `--dry-run` | `False` | Run Snakemake in dry-run mode |
+| `--dry-run` | `False` | No side effects, see below |
+| `--dry-run-dir` | new temp dir | Where `--dry-run` writes |
 | `--once` | `False` | Single scan cycle then exit |
 | `-v` / `--verbose` | `False` | Debug logging |
+
+**`--dry-run`** writes nothing outside `--dry-run-dir`:
+
+- the state DB is copied read-only into it, and logs and heartbeat go there too;
+- completion checks read the real `--dest-base`, but the reorganised FASTQs and the pipeline's `config_df.tsv` go to `{dry-run-dir}/dest`;
+- the stability wait is skipped, so `--once` is enough, and Snakemake runs with the dry-run executor.
+
+It ends with a summary: the action for each run, plus the plates kept or left out with the reason.
 
 ### `rerun` — Re-run pipeline for a specific data_location
 
@@ -38,15 +68,26 @@ python watcher.py watch [OPTIONS]
 python watcher.py rerun DATA_LOCATION [OPTIONS]
 ```
 
+The run's source folder is found from the DB, or else by searching `--watch-dir`. From it, `rerun` sets the same overrides as the watcher: genecore mode for Illumina, `paired_end=False` for single-end runs, and non-Strand-seq plates left out. `--config` takes precedence over them; `--no-auto` turns them off. When a full rerun (no `--samples`/`--exclude-samples`) of a run known to the DB succeeds, the run is marked `completed` and `.watcher_complete` is written.
+
 | Option | Default | Description |
 |--------|---------|-------------|
-| `DATA_LOCATION` | (required) | Path to data_location directory |
-| `--pipeline-dir` | (repo root) | Pipeline repository directory |
-| `--profile` | (same as watch) | Snakemake profile, relative to pipeline-dir |
-| `--configfile` | `config/config.yaml` | Pipeline config, relative to pipeline-dir |
+| `DATA_LOCATION` | (required) | `{dest-base}/{run_id}` |
+| `--pipeline-dir` / `--profile` / `--configfile` | (same as watch) | Pipeline location |
+| `--watch-dir` / `--since-year` | (same as watch) | Where to find the run's source |
+| `--samples` / `--exclude-samples` | — | Restrict to / drop plates (repeatable) |
 | `--config KEY=VALUE` | — | Override pipeline config (repeatable) |
-| `--dry-run` | `False` | Run Snakemake in dry-run mode |
-| `-v` / `--verbose` | `False` | Debug logging |
+| `--auto/--no-auto` | `--auto` | Derive overrides from the source folder |
+| `--nolock` | `False` | Skip the Snakemake working-directory lock |
+| `--dry-run` | `False` | Run Snakemake in dry-run mode (DB untouched) |
+
+### `mark` — Set a run's status by hand
+
+```bash
+python watcher.py mark RUN_ID --status completed|skipped|preexisting|failed [--note TEXT]
+```
+
+Aligns the DB with what is on disk. `completed` also writes `.watcher_complete` in the destination.
 
 ### `status` — Show tracked runs
 
@@ -58,48 +99,46 @@ python watcher.py status [--state-db PATH]
 
 ```bash
 # Continuous watcher:
-python watcher.py watch --year 2026 --poll-interval 300
-
-# Dry-run single cycle:
-python watcher.py watch --dry-run --once
-
-# Override pipeline location:
-python watcher.py watch --pipeline-dir /path/to/repo \
-    --profile workflow/snakemake_profiles/.../config.v9+.yaml
-
-# Override pipeline config:
-python watcher.py watch --config reference=hg19 --config ashleys_pipeline_only=True
+python watcher.py watch --since-year 2025 --poll-interval 300 \
+    --pipeline-dir /g/korbel2/weber/workspace/StrandSeq_workspace/STABLE/mosaicatcher-pipeline-v2.5.1
 
 # Re-run a specific run with different reference:
 python watcher.py rerun /g/korbel/STOCKS_WF/mosaicatcher-pipeline/2026-02-09_AV233002 \
     --config reference=hg19
 
-# Re-run as ashleys-only:
-python watcher.py rerun /g/korbel/STOCKS_WF/mosaicatcher-pipeline/2026-02-09_AV233002 \
-    --config ashleys_pipeline_only=True --config multistep_normalisation=False
+# Re-run an Illumina run (genecore mode set automatically):
+python watcher.py rerun /g/korbel/STOCKS_WF/mosaicatcher-pipeline/2026-04-13-AAJ2CLFM5 --dry-run
 
-# Dry-run rerun to check job count:
-python watcher.py rerun /g/korbel/STOCKS_WF/mosaicatcher-pipeline/2026-02-09_AV233002 --dry-run
-
-# Check run status:
-python watcher.py status
+# A run completed by hand, or one that is not Strand-seq:
+python watcher.py mark 2026-11-19_AV233002 --status completed --note "rerun by hand 2026-11-26"
+python watcher.py mark 2026-05-29_AV233002 --status skipped --note "no Strand-seq plate"
 ```
 
 ## How It Works
 
-1. Scans `{watch-dir}/{year}/` for folders matching `YYYY-MM-DD_AV*`
-2. Dual-snapshot stability check (5min gap) to detect run completion
-3. Reorganises FASTQs into `{dest-base}/{run_id}/` via symlinks
-4. Launches pipeline via Snakemake Python API (blocks until SLURM jobs finish)
-5. Processes runs sequentially; state tracked in SQLite
+1. Scans `{watch-dir}/{year}/` for every year from `--since-year` to the current year: AVITI `YYYY-MM-DD_AV*` and Illumina `YYYY-MM-DD-<flowcell>` folders.
+2. A run not in the DB whose destination already exists is only registered: `completed` if every plate has its `final_results` (or the `.watcher_complete` marker is present), `preexisting` otherwise. It is never launched; use `rerun` for that.
+3. Dual-snapshot stability check (one poll interval apart) detects the end of the transfer.
+4. Strand-seq filter (see above). If no plate is left, the run is `skipped`.
+5. AVITI: the FASTQs of the kept plates are symlinked into `{dest-base}/{run_id}/`. Illumina: no reorganisation, the genecore overrides are set instead.
+6. Launches the pipeline via the Snakemake Python API, which blocks until the SLURM jobs finish. Runs are processed one at a time; failed runs are retried up to 3 times.
 
 ## State
 
-- DB: `~/.mosaicatcher-watcher/watcher.db`
+- DB: `~/.mosaicatcher-watcher/watcher.db` (older schemas are migrated on open: `platform`, `plates`, `note` columns)
 - Logs: `~/.mosaicatcher-watcher/watcher.log` (rotating, 10MB x 5)
-- Heartbeat: `~/.mosaicatcher-watcher/heartbeat` (mtime updated every poll cycle)
-- Run statuses: `detected` → `stable` → `reorganized` → `running` → `completed` | `failed`
+- Heartbeat: `~/.mosaicatcher-watcher/heartbeat` (updated every poll cycle, and every 5 min by a background thread while a run is in progress)
+- Run statuses: `detected` → `stable` → `reorganized` → `running` → `completed` | `failed`, plus `skipped` (no Strand-seq plate) and `preexisting` (destination existed, incomplete)
 - Crash recovery: stale `running` runs are retried on restart
+
+## Tests
+
+```bash
+uv run --no-project --with pytest --with typer --with pyyaml \
+    python -m pytest workflow/scripts/toolbox/watcher/tests -q
+```
+
+No Snakemake needed: the pipeline call is mocked.
 
 ## Heartbeat Alerts
 

@@ -1,4 +1,4 @@
-"""Heartbeat monitor for the AVITI watcher.
+"""Heartbeat monitor for the sequencing run watcher.
 
 Run from cron every ~15 min. Reads the heartbeat file written by watcher.py
 on every poll iteration; if the heartbeat is older than --threshold-hours
@@ -131,7 +131,7 @@ def main(argv=None):
         subject = f"{SUBJECT_TAG} No heartbeat for {age_hours:.1f}h on {hostname}"
 
     body = (
-        f"The AVITI watcher has not written a heartbeat for {age_label}.\n"
+        f"The run watcher has not written a heartbeat for {age_label}.\n"
         "\n"
         f"Heartbeat file:  {heartbeat}\n"
         f"Last seen (UTC): {last_seen_iso}\n"
