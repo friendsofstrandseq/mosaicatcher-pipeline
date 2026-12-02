@@ -7,6 +7,14 @@ version: 2.5.2
 
 # Email for notifications about the pipeline's status
 email: ""
+# Extra recipients of SUCCESS e-mails only (a failure always goes to `email` alone)
+email_team: ""
+# SUCCESS e-mails also reach the plate owner when a sample name starts with the first
+# name of exactly one member of the EMBL group below (apis.embl.de/pgs/json/group/<id>)
+email_owner_lookup: False
+email_group_id: 321
+# "1/2": mention in the e-mail that this run is reported in two parts (set by the watcher)
+email_run_part: ""
 
 # Preflight check printed at start (reference, container, conda envs, BSgenome,
 # disk space), with what would be downloaded or built before the first job.

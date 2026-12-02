@@ -3,8 +3,8 @@ import pandas as pd
 import yaml
 
 # from scripts.utils import handle_input, make_log_useful, pipeline_aesthetic_start
-from scripts.utils import make_log_useful, pipeline_aesthetic_start
-import os, sys, subprocess
+from scripts.utils import make_log_useful, pipeline_aesthetic_start, email_html
+import os, sys, subprocess, datetime
 
 # Solve LC_CTYPE issue
 
@@ -1057,14 +1057,43 @@ def notify_by_mail(status, log):
         len(samples),
         config["reference"],
     )
-    # not shell(): Snakemake would interpret braces of the subject as wildcards
-    subprocess.run(
-        "mail -s {} {} < {}".format(
-            shlex.quote(subject), shlex.quote(config["email"]), shlex.quote(log_path_new)
-        ),
-        shell=True,
-        check=True,
+    log_file = log[0] if isinstance(log, list) else log
+    try:
+        with open(log_file, "r", errors="replace") as f:
+            log_text = f.read()
+    except OSError:
+        log_text = ""
+    with open(log_path_new, "r") as f:
+        text_body = f.read()
+
+    # failure -> `email` only; success -> also `email_team` and the plate owner (see email_html.py)
+    to, cc = email_html.resolve_recipients(status, config, list(samples))
+    if not to:
+        return
+    run_part = None
+    if config.get("email_run_part"):
+        run_part = tuple(int(x) for x in str(config["email_run_part"]).split("/"))
+    html_body = email_html.build_html(
+        status,
+        config,
+        samples_info,
+        container=docker_container,
+        log_text=log_text,
+        start=make_log_useful.parse_start_time(log_file),
+        end=datetime.datetime.now(),
+        run_part=run_part,
+        snakemake_log=str(log_file),
     )
+    try:
+        email_html.send_email(subject, to[0], to, cc, text_body, html_body)
+    except Exception as exc:
+        print("HTML e-mail failed ({}), falling back to `mail` (plain text, {})".format(exc, ", ".join(to)))
+        # not shell(): Snakemake would interpret braces of the subject as wildcards
+        subprocess.run(
+            "mail -s {} {} < {}".format(shlex.quote(subject), shlex.quote(" ".join(to)), shlex.quote(log_path_new)),
+            shell=True,
+            check=True,
+        )
 
 
 def onsuccess_fct(log):

@@ -4,6 +4,30 @@ email:
   required: False
   default: '""'
   category: "Others"
+email_team:
+  desc: "Extra recipients of SUCCESS e-mails only (failures go to email alone)"
+  type: string
+  required: False
+  default: '""'
+  category: "Others"
+email_owner_lookup:
+  desc: "Also send SUCCESS e-mails to the plate owner found in the EMBL group"
+  type: boolean
+  required: False
+  default: False
+  category: "Others"
+email_group_id:
+  desc: "EMBL group id used for the owner lookup"
+  type: integer
+  required: False
+  default: 321
+  category: "Others"
+email_run_part:
+  desc: "Part of a run reported in several e-mails, e.g. 1/2 (set by the watcher)"
+  type: string
+  required: False
+  default: '""'
+  category: "Others"
 data_location:
   desc: "Input BAM location"
   type: string
