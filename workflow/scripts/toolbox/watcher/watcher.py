@@ -46,6 +46,7 @@ from runs import (
     group_by_reference,
     link_illumina_run,
     plate_reference,
+    assign_run_ids,
     run_override_groups,
     run_overrides,
 )
@@ -238,7 +239,7 @@ def find_run_source(config: PipelineConfig, run_id: str) -> RunInfo | None:
             continue
         for entry in year_dir.iterdir():
             info = RunInfo.from_path(entry)
-            if info is not None and info.run_id == run_id and entry.is_dir():
+            if info is not None and run_id in info.candidate_ids() and entry.is_dir():
                 return info
     return None
 
@@ -414,42 +415,49 @@ class RunWatcher:
         known = self._known_run_ids()
         new_runs = []
 
+        infos = []
         for year in self.config.years_to_scan():
             year_dir = self.config.watch_dir / str(year)
             if not year_dir.is_dir():
                 logger.debug("Year directory does not exist: %s", year_dir)
                 continue
-
             for entry in sorted(year_dir.iterdir()):
-                if not entry.is_dir():
-                    continue
-                info = RunInfo.from_path(entry)
-                if info is None or info.run_id in known:
-                    continue
+                info = RunInfo.from_path(entry) if entry.is_dir() else None
+                if info is not None:
+                    infos.append(info)
+        # Two folders of the same day and instrument (both sides of an AVITI flow cell) share a run_id.
+        registered = {
+            r["run_id"]: r["source_path"] for r in self.db.query("SELECT run_id, source_path FROM runs")
+        }
+        assign_run_ids(infos, registered)
 
-                dest = self.config.dest_base / info.run_id
-                state = dest_state(dest)
-                if state == "complete":
-                    logger.info("Run %s already complete on disk — registering as completed", info.run_id)
-                    now = _now()
-                    self.db.insert(
-                        info, "completed", dest_path=str(dest), completed_at=now,
-                        note="found complete on disk",
-                    )
-                    self._record(info, "completed", detail="found complete on disk")
-                elif state == "partial":
-                    logger.info(
-                        "Run %s has an incomplete destination not created by the watcher — "
-                        "registering as preexisting (not launched)", info.run_id,
-                    )
-                    self.db.insert(
-                        info, "preexisting", dest_path=str(dest),
-                        note="destination existed, incomplete; not launched",
-                    )
-                    self._record(info, "preexisting", detail="incomplete destination, not launched")
-                else:
-                    new_runs.append(info)
-                known.add(info.run_id)
+        for info in infos:
+            if info.run_id in known:
+                continue
+
+            dest = self.config.dest_base / info.run_id
+            state = dest_state(dest)
+            if state == "complete":
+                logger.info("Run %s already complete on disk — registering as completed", info.run_id)
+                now = _now()
+                self.db.insert(
+                    info, "completed", dest_path=str(dest), completed_at=now,
+                    note="found complete on disk",
+                )
+                self._record(info, "completed", detail="found complete on disk")
+            elif state == "partial":
+                logger.info(
+                    "Run %s has an incomplete destination not created by the watcher — "
+                    "registering as preexisting (not launched)", info.run_id,
+                )
+                self.db.insert(
+                    info, "preexisting", dest_path=str(dest),
+                    note="destination existed, incomplete; not launched",
+                )
+                self._record(info, "preexisting", detail="incomplete destination, not launched")
+            else:
+                new_runs.append(info)
+            known.add(info.run_id)
 
         return new_runs
 
@@ -767,6 +775,7 @@ class RunWatcher:
                         info = RunInfo(
                             folder_name=row["folder_name"],
                             source_path=Path(row["source_path"]),
+                            run_id_override=row["run_id"],
                         )
                         logger.info(
                             "Processing %s run: %s (retry_count=%d)",

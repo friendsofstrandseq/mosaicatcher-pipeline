@@ -1,6 +1,7 @@
 """Watcher behaviour: multi-year scan, statuses, dry-run isolation, DB, CLI."""
 
 import sqlite3
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -617,3 +618,38 @@ def test_exec_group_command_runs_the_pipeline(cfg, tmp_path, pipeline_calls):
 def test_watch_rejects_zero_parallel_runs(tmp_path):
     result = runner.invoke(app, ["watch", "--once", "--parallel-runs", "0", "--state-db", str(tmp_path / "x.db")])
     assert result.exit_code == 1
+
+
+# --- two folders with the same date and instrument ------------------------------------------------
+
+
+def test_two_folders_of_the_same_day_are_both_processed(cfg, seq_root, pipeline_calls):
+    make_aviti_run(seq_root / "2026", "2026-11-30_AV233002_Benito_2613553733", {"GemaA549p1": 96})
+    make_aviti_run(seq_root / "2026", "2026-11-30_AV233002_Hasenfeld_2613698060", {"Hal01Untreatedp1": 96})
+    w = RunWatcher(cfg)
+    w.run(once=True)
+    w.run(once=True)
+    ids = sorted(Path(c["data_location"]).name for c in pipeline_calls)
+    assert ids == ["2026-11-30_AV233002", "2026-11-30_AV233002-Hasenfeld"]
+    by = {Path(c["data_location"]).name: c["overrides"]["samples_to_process"] for c in pipeline_calls}
+    assert by["2026-11-30_AV233002"] == ["GemaA549p1"]
+    assert by["2026-11-30_AV233002-Hasenfeld"] == ["Hal01Untreatedp1"]
+    assert _status(cfg.state_db, "2026-11-30_AV233002") == "completed"
+    assert _status(cfg.state_db, "2026-11-30_AV233002-Hasenfeld") == "completed"
+
+
+def test_registered_folder_keeps_the_plain_run_id(cfg, seq_root):
+    """The folder already running under the plain id keeps it, even when it sorts second."""
+    b = make_aviti_run(seq_root / "2026", "2026-11-30_AV233002_Zed_1", {"Ap1": 96})
+    make_aviti_run(seq_root / "2026", "2026-11-30_AV233002_Alpha_2", {"Bp1": 96})
+    _seed(cfg, "2026-11-30_AV233002", "2026-11-30_AV233002_Zed_1", b, status="running")
+    w = RunWatcher(cfg)
+    ids = {i.folder_name: i.run_id for i in w.scan_for_new_runs()}
+    assert ids == {"2026-11-30_AV233002_Alpha_2": "2026-11-30_AV233002-Alpha"}
+
+
+def test_run_with_alias_is_found_by_rerun_lookup(cfg, seq_root):
+    make_aviti_run(seq_root / "2026", "2026-11-30_AV233002_Benito_1", {"Ap1": 96})
+    make_aviti_run(seq_root / "2026", "2026-11-30_AV233002_Hasenfeld_2", {"Bp1": 96})
+    info = watcher_module.find_run_source(cfg, "2026-11-30_AV233002-Hasenfeld")
+    assert info is not None and info.folder_name.endswith("Hasenfeld_2")

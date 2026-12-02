@@ -101,6 +101,8 @@ class RunInfo:
 
     folder_name: str
     source_path: Path
+    # Set by assign_run_ids when two folders share the same run_id (see there).
+    run_id_override: str | None = None
 
     def __post_init__(self):
         self.source_path = Path(self.source_path)
@@ -121,10 +123,23 @@ class RunInfo:
         return self.folder_name[:10]
 
     @property
-    def run_id(self) -> str:
+    def base_run_id(self) -> str:
         if self.platform == AVITI:
             return "_".join(self.folder_name.split("_")[:2])
         return self.folder_name
+
+    @property
+    def run_id(self) -> str:
+        return self.run_id_override or self.base_run_id
+
+    @property
+    def user(self) -> str:
+        """AVITI: submitter in the folder name (2026-11-30_AV233002_Hasenfeld_26136 -> Hasenfeld)."""
+        parts = self.folder_name.split("_")
+        return parts[2] if self.platform == AVITI and len(parts) > 3 else ""
+
+    def candidate_ids(self) -> list[str]:
+        return [self.base_run_id] + ([f"{self.base_run_id}-{self.user}"] if self.user else [])
 
     @property
     def samples_dir(self) -> Path:
@@ -140,6 +155,31 @@ class RunInfo:
         if len(subdirs) == 1:
             return subdirs[0]
         return samples_root
+
+
+def assign_run_ids(infos: list[RunInfo], registered: dict[str, str] | None = None) -> list[RunInfo]:
+    """Give every folder its own run_id.
+
+    The two sides of an AVITI flow cell are separate folders with the same date and
+    instrument (2026-11-30_AV233002_Benito_.. and ..._Hasenfeld_..), so they share the
+    base run_id. The folder already registered under the base id (`registered`: run_id ->
+    source path) keeps it; if none is, the first by name does; the others get
+    `<base>-<User>`, with their own destination folder.
+    """
+    registered = registered or {}
+    groups: dict[str, list[RunInfo]] = {}
+    for info in infos:
+        groups.setdefault(info.base_run_id, []).append(info)
+    for base, group in groups.items():
+        if len(group) < 2:
+            continue
+        keeper = next((i for i in group if registered.get(base) == str(i.source_path)), None)
+        if keeper is None and base not in registered:
+            keeper = sorted(group, key=lambda i: i.folder_name)[0]
+        for info in group:
+            if info is not keeper and info.user:
+                info.run_id_override = f"{base}-{info.user}"
+    return infos
 
 
 def years_to_scan(since_year: int, current_year: int) -> list[int]:
