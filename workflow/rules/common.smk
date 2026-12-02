@@ -4,7 +4,7 @@ import yaml
 
 # from scripts.utils import handle_input, make_log_useful, pipeline_aesthetic_start
 from scripts.utils import make_log_useful, pipeline_aesthetic_start
-import os, sys
+import os, sys, subprocess
 
 # Solve LC_CTYPE issue
 
@@ -84,7 +84,11 @@ if config["list_commands"] is True:
 
 # Start with aesthetic pipeline config presentation
 onstart:
-    pipeline_aesthetic_start.pipeline_aesthetic_start(config)
+    pipeline_aesthetic_start.pipeline_aesthetic_start(
+        config,
+        samples=dict_cells_nb_per_sample,
+        container=docker_container,
+    )
     write_version_stamps()
     # subprocess.Popen(
     #     "rsync --ignore-existing -avzh config/config.yaml {folder_path}/config".format(
@@ -1025,40 +1029,50 @@ def get_call_SNVs_bcftools_inputs(wildcards):
     return inputs
 
 
-def onsuccess_fct(log):
-    config_metadata = config_definitions = yaml.safe_load(
-        open(configfile_location.replace("config.yaml", "config_metadata.yaml"), "r")
-    )
+def notify_by_mail(status, log):
+    """Build the notification (subject + plain-text body) and send it with `mail`."""
+    import shlex
+
+    with open(configfile_location, "r") as f:
+        defaults = yaml.safe_load(f)
+    samples_info = {
+        sample: {
+            "selected": dict_cells_nb_per_sample.get(sample),
+            "total": len(allbams_per_sample.get(sample, [])),
+        }
+        for sample in samples
+    }
     log_path_new = make_log_useful.make_log_useful(
-        log, "SUCCESS", config, config_metadata
+        log,
+        status,
+        config,
+        samples_info=samples_info,
+        container=docker_container,
+        defaults=defaults,
     )
-    shell(
-        'mail -s "[smk-wf-catalog/mosaicatcher-pipeline] v{} - [{}--{}] - SUCCESS" {} < {}'.format(
-            config["version"],
-            config["data_location"].split("/")[-1],
-            ";".join(samples),
-            config["email"],
-            log_path_new,
-        )
+    subject = make_log_useful.build_subject(
+        status,
+        config["version"],
+        config["data_location"],
+        len(samples),
+        config["reference"],
     )
+    # not shell(): Snakemake would interpret braces of the subject as wildcards
+    subprocess.run(
+        "mail -s {} {} < {}".format(
+            shlex.quote(subject), shlex.quote(config["email"]), shlex.quote(log_path_new)
+        ),
+        shell=True,
+        check=True,
+    )
+
+
+def onsuccess_fct(log):
+    notify_by_mail("SUCCESS", log)
 
 
 def onerror_fct(log):
-    config_metadata = config_definitions = yaml.safe_load(
-        open(configfile_location.replace("config.yaml", "config_metadata.yaml"), "r")
-    )
-    log_path_new = make_log_useful.make_log_useful(
-        log, "ERROR", config, config_metadata
-    )
-    shell(
-        'mail -s "[smk-wf-catalog/mosaicatcher-pipeline] v{} - [{}--{}] - ERROR" {} < {}'.format(
-            config["version"],
-            config["data_location"].split("/")[-1],
-            ";".join(samples),
-            config["email"],
-            log_path_new,
-        )
-    )
+    notify_by_mail("ERROR", log)
 
 
 def get_scnova_final_output(wildcards):
