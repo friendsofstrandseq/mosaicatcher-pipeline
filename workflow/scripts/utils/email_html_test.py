@@ -112,3 +112,45 @@ def test_message_is_multipart_alternative():
     parsed = email.message_from_string(msg.as_string())
     assert parsed["Cc"] == "team@embl.de"
     assert [p.get_content_type() for p in parsed.get_payload()] == ["text/plain", "text/html"]
+
+
+# -------------------------------------------------------------- dark mode
+def _bodies():
+    """The <body> of a success and of a failure mail (the <style> block is left out)."""
+    info = dict(INFO, LowBob={"selected": 10, "total": 96})  # 10 %: the amber "low" tone
+    ok = eh.build_html("SUCCESS", CONFIG, info, container="docker://x/y:hg38-v2.5.3", run_part=(1, 2))
+    bad = eh.build_html("ERROR", CONFIG, INFO, log_text=ERROR_LOG)
+    no_job = eh.build_html("ERROR", CONFIG, INFO, log_text="line one\nline two")  # shows the dark log box
+    return "".join(doc.split("<body", 1)[1] for doc in (ok, bad, no_job))
+
+
+def test_dark_theme_is_declared_for_mail_clients():
+    html = eh.build_html("SUCCESS", CONFIG, INFO)
+    assert '<meta name="color-scheme" content="light dark">' in html
+    assert '<meta name="supported-color-schemes" content="light dark">' in html
+    assert "@media (prefers-color-scheme:dark)" in html
+    assert "<style>" in html.split("</head>")[0]
+
+
+def test_every_dark_rule_matches_something_in_the_mail():
+    """A colour changed in the light design must not silently leave its dark rule dangling."""
+    body = _bodies()
+    for selector, _decl in eh.DARK_RULES:
+        needle = selector.split('*="', 1)[1].rstrip('"]')
+        assert needle in body, "dark rule matches nothing: " + selector
+
+
+def test_every_inline_colour_has_a_dark_counterpart():
+    """Light text/background colours used inline must be re-coloured in dark mode (or be on the allowed list)."""
+    import re
+
+    body = _bodies()
+    handled = {s.split('*="', 1)[1].rstrip('"]') for s, _ in eh.DARK_RULES}
+    # coloured on purpose in both themes: brand greens/reds, white on those, the card's own bars
+    kept = {"#ffffff", "#059669", "#047857", "#10b981", "#ef4444", "#f59e0b", "#4f46e5", "#e9ebef", "#e5e7eb"}
+    for prop, hexa in set(re.findall(r"(?<![-\w])(color|background):(#[0-9a-fA-F]{6})", body)):
+        if hexa.lower() in kept:
+            continue
+        if hexa in ("#dc2626", "#b91c1c") and prop == "background":
+            continue  # error banner, red stage cell: same in both themes
+        assert "{}:{}".format(prop, hexa) in handled, "no dark rule for {}:{}".format(prop, hexa)
