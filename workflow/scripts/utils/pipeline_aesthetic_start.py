@@ -37,7 +37,7 @@ MODULE_FLAGS = [
     ("genome_browsing_files_generation", "genome browser files"),
 ]
 
-# Logo (figlet "slant"), drawn in a teal -> indigo -> fuchsia gradient.
+# Logo (figlet "slant"), drawn in EMBL green.
 LOGO = r"""
     __  ___                 _ ______      __       __
    /  |/  /___  _________ _(_) ____/___ _/ /______/ /_  ___  _____
@@ -47,7 +47,8 @@ LOGO = r"""
 """.strip("\n").splitlines()
 LOGO_WIDTH = max(len(l) for l in LOGO)
 TAGLINE = "Strand-seq structural variant calling"
-GRADIENT = [(20, 184, 166), (99, 102, 241), (217, 70, 239)]
+# Approximation of the EMBL green palette (truecolor, nearest of the 256 colours otherwise).
+EMBL_COLORS = {"embl": (63, 156, 53), "embl_light": (139, 196, 87)}
 BOX_MAX_WIDTH = 80
 LABEL_WIDTH = 12
 
@@ -76,8 +77,11 @@ class Style:
     def __call__(self, text, *styles):
         if not self.enabled or not styles:
             return text
-        codes = ";".join(self.CODES[s] for s in styles)
-        return f"\033[{codes}m{text}\033[0m"
+        prefix = "".join(_fg(EMBL_COLORS[x]) for x in styles if x in EMBL_COLORS)
+        codes = ";".join(self.CODES[x] for x in styles if x not in EMBL_COLORS)
+        if codes:
+            prefix += f"\033[{codes}m"
+        return prefix + text + "\033[0m"
 
 
 def use_color(stream=None):
@@ -184,29 +188,11 @@ def banner_rows(config, samples=None):
     return rows
 
 
-def _blend(t):
-    """Colour at position t (0..1) of the gradient."""
-    pos = max(0.0, min(1.0, t)) * (len(GRADIENT) - 1)
-    i = min(int(pos), len(GRADIENT) - 2)
-    frac = pos - i
-    a, b = GRADIENT[i], GRADIENT[i + 1]
-    return tuple(int(a[k] + (b[k] - a[k]) * frac) for k in range(3))
-
-
 def _fg(rgb):
     if os.environ.get("COLORTERM", "").lower() in ("truecolor", "24bit"):
         return "\033[38;2;%d;%d;%dm" % rgb
     r, g, b = (round(c / 255 * 5) for c in rgb)  # nearest colour of the 256-colour cube
     return "\033[38;5;%dm" % (16 + 36 * r + 6 * g + b)
-
-
-def gradient(text, color, offset=0, total=None):
-    """Colour each character along the gradient (spaces untouched)."""
-    if not color:
-        return text
-    total = max((total or len(text)) - 1, 1)
-    out = [ch if ch == " " else _fg(_blend((i + offset) / total)) + ch for i, ch in enumerate(text)]
-    return "".join(out) + "\033[0m"
 
 
 def _seg(st, text, style):
@@ -232,7 +218,7 @@ def _kv_rows(label, lines, inner):
     for line in lines:
         pieces = textwrap.wrap(str(line), width=inner - LABEL_WIDTH, break_long_words=True, break_on_hyphens=False) or [""]
         for piece in pieces:
-            rows.append([(f"{label:<{LABEL_WIDTH}}" if first else " " * LABEL_WIDTH, "cyan"), (piece, "")])
+            rows.append([(f"{label:<{LABEL_WIDTH}}" if first else " " * LABEL_WIDTH, "embl_light"), (piece, "")])
             first = False
     return rows
 
@@ -247,7 +233,7 @@ def _module_rows(config, inner, unicode_ok=True):
         row = []
         for label, on in cells[i:i + per_row]:
             pad = " " * (col_w - len(on_mark) - len(label))
-            row += [(on_mark, "green") if on else (off_mark, "dim"), (label + pad, "" if on else "dim")]
+            row += [(on_mark, "embl bold") if on else (off_mark, "dim"), (label + pad, "" if on else "dim")]
         rows.append(row)
     return rows
 
@@ -255,7 +241,7 @@ def _module_rows(config, inner, unicode_ok=True):
 def render_banner(config, samples=None, container=None, name="MosaiCatcher", width=100, color=False, logo=True, unicode_ok=True):
     """Return the start banner as a string (no trailing newline).
 
-    Logo (MosaiCatcher only, when the terminal is wide enough), a gradient rule with
+    Logo (MosaiCatcher only, when the terminal is wide enough), a rule with
     the version, then boxes: Run, Pipeline and Modules (on / off)."""
     st = Style(color)
     box_w = max(56, min(width, BOX_MAX_WIDTH))
@@ -266,12 +252,11 @@ def render_banner(config, samples=None, container=None, name="MosaiCatcher", wid
 
     rule_char = "━" if unicode_ok else "-"
     if logo and name == "MosaiCatcher" and box_w >= LOGO_WIDTH + 2:
-        total = LOGO_WIDTH + 2 * len(LOGO)
-        out += [gradient(line, color, offset=2 * i, total=total) for i, line in enumerate(LOGO)]
-        out.append(gradient(rule_char * LOGO_WIDTH, color, offset=2 * len(LOGO) // 2, total=total))
-        out.append(st(TAGLINE, "bold") + st(f"   v{version}", "bold", "green"))
+        out += [st(line, "embl", "bold") for line in LOGO]
+        out.append(st(rule_char * LOGO_WIDTH, "embl"))
+        out.append(st(TAGLINE, "bold") + st(f"   v{version}", "embl", "bold"))
     else:
-        out.append(st(f"{name} v{version}", "bold", "green"))
+        out.append(st(f"{name} v{version}", "embl", "bold"))
     out.append("")
 
     run = _kv_rows("Input", rows["Input"], inner) + _kv_rows("Samples", rows["Samples"], inner) + _kv_rows("Output", rows["Output"], inner)
@@ -347,14 +332,14 @@ def format_help(config_metadata, version, width=100, color=False):
     """Return the help text for ``--config list_commands=True``."""
     st = Style(color)
     out = [
-        st(f"MosaiCatcher v{version} - configuration options", "bold", "green"),
+        st(f"MosaiCatcher v{version} - configuration options", "bold", "embl"),
         "",
         "Options are given on the command line with --config key=value, or in a",
         "configuration file passed with --configfile (default: config/config.yaml).",
         '"required" options must be present in the configuration; the default value',
         "shown is the one set in config/config.yaml.",
         "",
-        st("Examples", "bold", "cyan"),
+        st("Examples", "bold", "embl_light"),
     ]
     for title, lines in USAGE_EXAMPLES:
         out.append(f"  # {title}")
@@ -367,7 +352,7 @@ def format_help(config_metadata, version, width=100, color=False):
     for key, meta in config_metadata.items():
         groups.setdefault(str(meta.get("category", "Others")), []).append((key, meta))
     for category in sorted(groups, key=_category_rank):
-        out += ["", st(category, "bold", "cyan"), ""]
+        out += ["", st(category, "bold", "embl_light"), ""]
         options = sorted(groups[category], key=lambda kv: not kv[1].get("required", False))
         for key, meta in options:
             required = "required" if meta.get("required") else "optional"
