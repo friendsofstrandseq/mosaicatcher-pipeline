@@ -253,6 +253,22 @@ def test_illumina_mixed_run_override_groups(seq_root):
         ("mm39", ["PDAC10265wholeCellsp1"]),
     ]
     assert all("genecore" not in g for g in groups)
+    assert [g["email_run_part"] for g in groups] == ["1/2", "2/2"]
+
+
+def test_single_reference_run_has_no_run_part(seq_root):
+    run = make_illumina_run(seq_root / "2024", "2024-12-19-HKFJFAFX7", {"MCF10AWTcontrolNucleiReversinp1": 96})
+    info = RunInfo.from_path(run)
+    (group,) = run_override_groups(classify_run(info), info)
+    assert "email_run_part" not in group
+
+
+def test_default_overrides_send_success_mails_to_the_team():
+    from config import PipelineConfig
+
+    overrides = PipelineConfig().config_overrides
+    assert overrides["email_team"] == "korbeltechs@embl.de" and overrides["email_owner_lookup"] is True
+    assert overrides["email"] == "thomas.weber@embl.de"  # failures stay with this address only
 
 
 def test_structured_config_goes_to_configfile(tmp_path):

@@ -371,7 +371,12 @@ def link_illumina_run(info: RunInfo, plan: RunPlan, dest: Path) -> int:
 def run_override_groups(plan: RunPlan, info: RunInfo) -> list[dict]:
     """One overrides dict per reference: human plates and mouse plates of a run
     are processed by separate pipeline invocations on the same data_location."""
-    return [
+    groups = [
         run_overrides(plan, info, plates=plates, reference=ref)
         for ref, plates in plan.reference_groups().items()
     ]
+    if len(groups) > 1:
+        # the notification e-mail of each part says "part i of n"
+        for i, group in enumerate(groups, start=1):
+            group["email_run_part"] = f"{i}/{len(groups)}"
+    return groups

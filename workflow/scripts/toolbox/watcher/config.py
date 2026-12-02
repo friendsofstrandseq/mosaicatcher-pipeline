@@ -107,6 +107,10 @@ class PipelineConfig:
             "bypass_ashleys": False,
             "breakpointR": False,
             "email": "thomas.weber@embl.de",
+            # SUCCESS e-mails also reach the team list and the plate owner (first name in
+            # the EMBL group 321); failures go to `email` only. Needs pipeline >= 2.5.2.
+            "email_team": "korbeltechs@embl.de",
+            "email_owner_lookup": True,
         }
     )
 
