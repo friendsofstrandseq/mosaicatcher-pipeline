@@ -43,7 +43,7 @@ multistep_normalisation_for_SV_calling:
   category: "Normalisation"
 ashleys_threshold:
   desc: "Ashleys-qc binary classification threshold"
-  type: bool
+  type: float
   required: False
   default: 0.5
   category: "Quality Control"
@@ -158,7 +158,7 @@ scTRIP_multiplot:
   desc: "Enable scTRIP multiplot (W/C, depth, phased het SNPs, SV) for all chrom of all cells for every sample"
   type: bool
   required: False
-  default: "/g/korbel/shared/genecore"
+  default: False
   category: "Downstream"
   lint_check: False
 strandscape_labels_path:
