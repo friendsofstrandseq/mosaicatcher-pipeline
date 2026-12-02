@@ -84,10 +84,9 @@ if config["list_commands"] is True:
 
 # Start with aesthetic pipeline config presentation
 onstart:
+    # (`container` must not start a line: Snakemake's parser reads it as the container directive)
     pipeline_aesthetic_start.pipeline_aesthetic_start(
-        config,
-        samples=dict_cells_nb_per_sample,
-        container=docker_container,
+        config, samples=dict_cells_nb_per_sample, container=docker_container
     )
     write_version_stamps()
     # subprocess.Popen(
@@ -1047,8 +1046,8 @@ def notify_by_mail(status, log):
         status,
         config,
         samples_info=samples_info,
-        container=docker_container,
         defaults=defaults,
+        **{"container": docker_container},
     )
     subject = make_log_useful.build_subject(
         status,
@@ -1077,8 +1076,8 @@ def notify_by_mail(status, log):
         status,
         config,
         samples_info,
-        container=docker_container,
         log_text=log_text,
+        **{"container": docker_container},
         start=make_log_useful.parse_start_time(log_file),
         end=datetime.datetime.now(),
         run_part=run_part,
@@ -1087,10 +1086,18 @@ def notify_by_mail(status, log):
     try:
         email_html.send_email(subject, to[0], to, cc, text_body, html_body)
     except Exception as exc:
-        print("HTML e-mail failed ({}), falling back to `mail` (plain text, {})".format(exc, ", ".join(to)))
+        print(
+            "HTML e-mail failed ({}), falling back to `mail` (plain text, {})".format(
+                exc, ", ".join(to)
+            )
+        )
         # not shell(): Snakemake would interpret braces of the subject as wildcards
         subprocess.run(
-            "mail -s {} {} < {}".format(shlex.quote(subject), shlex.quote(" ".join(to)), shlex.quote(log_path_new)),
+            "mail -s {} {} < {}".format(
+                shlex.quote(subject),
+                shlex.quote(" ".join(to)),
+                shlex.quote(log_path_new),
+            ),
             shell=True,
             check=True,
         )
