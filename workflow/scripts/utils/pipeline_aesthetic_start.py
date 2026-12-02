@@ -37,6 +37,15 @@ MODULE_FLAGS = [
     ("genome_browsing_files_generation", "genome browser files"),
 ]
 
+# Logo of the original banner (4 lines); shown above the title for MosaiCatcher.
+LOGO = r"""
+ __  __              _  ___      _      _
+|  \/  |___ ___ __ _(_)/ __|__ _| |_ __| |_  ___ _ _
+| |\/| / _ (_-</ _` | | (__/ _` |  _/ _| ' \/ -_) '_|
+|_|  |_\___/__/\__,_|_|\___\__,_|\__\__|_||_\___|_|
+""".strip("\n").splitlines()
+LOGO_WIDTH = max(len(l) for l in LOGO)
+
 CATEGORY_ORDER = [
     "I/O",
     "Reference genome",
@@ -168,10 +177,15 @@ def banner_rows(config, samples=None):
     return rows
 
 
-def render_banner(config, samples=None, container=None, name="MosaiCatcher", width=100, color=False):
-    """Return the start banner as a string (no trailing newline)."""
+def render_banner(config, samples=None, container=None, name="MosaiCatcher", width=100, color=False, logo=True):
+    """Return the start banner as a string (no trailing newline).
+
+    The ASCII logo is added for MosaiCatcher when the terminal is wide enough."""
     st = Style(color)
-    out = [st(f"{name} v{get_version(config)}", "bold", "green")]
+    out = []
+    if logo and name == "MosaiCatcher" and width >= LOGO_WIDTH + 2:
+        out += [st(line, "yellow") for line in LOGO] + [""]
+    out.append(st(f"{name} v{get_version(config)}", "bold", "green"))
     image = short_container(container)
     if image:
         out.append(f"container: {image}")

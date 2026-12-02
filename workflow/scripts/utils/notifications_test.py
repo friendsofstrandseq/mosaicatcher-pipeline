@@ -197,15 +197,22 @@ def test_make_log_useful_writes_next_to_log(tmp_path):
 # ------------------------------------------------------------------- banner
 def test_banner_content():
     text = banner.render_banner(CONFIG, samples=SAMPLES, container="docker://ghcr.io/o/i:hg38-v2.5.1")
-    first = text.splitlines()[0]
-    assert first == "MosaiCatcher v2.5.1"
+    lines = text.splitlines()
+    assert lines[:4] == banner.LOGO  # the ASCII logo opens the banner
+    assert lines[5] == "MosaiCatcher v2.5.1"
     assert "ghcr.io/o/i:hg38-v2.5.1" in text and "docker://" not in text
     for expected in ("S1: 96 cells", "S2: 12 cells", "2 (108 cells)", "hg38", "Paired-end  yes", "Ashleys     on",
                      "/data/2026-04-13-AAJ2CLFM5/<sample>/", "list_commands=True", banner.DOCS_URL):
         assert expected in text, expected
     assert "Folder to processed" not in text
     assert ANSI not in text
-    assert len(text.splitlines()) < 25  # one short block, no ASCII art
+    assert len(text.splitlines()) < 30  # logo + one short block
+
+
+def test_banner_logo_is_optional():
+    assert banner.render_banner(CONFIG, logo=False).splitlines()[0] == "MosaiCatcher v2.5.1"
+    assert banner.render_banner(CONFIG, width=40).splitlines()[0] == "MosaiCatcher v2.5.1"  # too narrow
+    assert banner.render_banner(CONFIG, name="Ashleys-QC").splitlines()[0].startswith("Ashleys-QC")
 
 
 def test_banner_ashleys_off_and_without_samples():
