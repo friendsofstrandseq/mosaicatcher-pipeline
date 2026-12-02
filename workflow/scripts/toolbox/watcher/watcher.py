@@ -24,10 +24,12 @@ import json
 import logging
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -103,8 +105,10 @@ class StateDB:
     def __init__(self, path: Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(str(self.path))
+        # Parallel runs update their own rows from worker threads; the lock serialises them.
+        self.conn = sqlite3.connect(str(self.path), check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
+        self.lock = threading.RLock()
         self.conn.execute(
             """
             CREATE TABLE IF NOT EXISTS runs (
@@ -145,13 +149,19 @@ class StateDB:
             src_conn.close()
             dst_conn.close()
 
+    def query(self, sql: str, params=()):
+        with self.lock:
+            return self.conn.execute(sql, params).fetchall()
+
     def get(self, run_id: str):
-        return self.conn.execute(
-            "SELECT * FROM runs WHERE run_id = ?", (run_id,)
-        ).fetchone()
+        with self.lock:
+            return self.conn.execute(
+                "SELECT * FROM runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
 
     def known_run_ids(self) -> set[str]:
-        return {r["run_id"] for r in self.conn.execute("SELECT run_id FROM runs")}
+        with self.lock:
+            return {r["run_id"] for r in self.conn.execute("SELECT run_id FROM runs")}
 
     def insert(self, info: RunInfo, status: str, **kwargs):
         cols = {
@@ -165,17 +175,19 @@ class StateDB:
         }
         names = ", ".join(cols)
         marks = ", ".join("?" for _ in cols)
-        self.conn.execute(
-            f"INSERT OR IGNORE INTO runs ({names}) VALUES ({marks})",
-            list(cols.values()),
-        )
-        self.conn.commit()
+        with self.lock:
+            self.conn.execute(
+                f"INSERT OR IGNORE INTO runs ({names}) VALUES ({marks})",
+                list(cols.values()),
+            )
+            self.conn.commit()
 
     def set_status(self, run_id: str, status: str, **kwargs):
         sets = ", ".join(f"{k} = ?" for k in ["status", *kwargs.keys()])
         vals = [status, *kwargs.values(), run_id]
-        self.conn.execute(f"UPDATE runs SET {sets} WHERE run_id = ?", vals)
-        self.conn.commit()
+        with self.lock:
+            self.conn.execute(f"UPDATE runs SET {sets} WHERE run_id = ?", vals)
+            self.conn.commit()
         logger.info("Run %s -> %s", run_id, status)
 
 
@@ -261,6 +273,10 @@ class RunWatcher:
         self.dry_run = dry_run
         self._snapshots: dict[str, tuple[int, int]] = {}  # folder -> (count, bytes)
         self.summary: list[dict] = []
+        self._active: set[str] = set()  # runs being processed (parallel mode)
+        self._active_lock = threading.Lock()
+        self._children: set[subprocess.Popen] = set()  # pipeline subprocesses (parallel mode)
+        self._pool: ThreadPoolExecutor | None = None
 
         if dry_run:
             if dry_run_dir is None:
@@ -501,6 +517,70 @@ class RunWatcher:
 
     # --- Pipeline launch ----------------------------------------------------
 
+    @staticmethod
+    def _group_complete(dest: Path, overrides: dict) -> bool:
+        """True when every plate of a reference group already has its final_results."""
+        plates = overrides.get("samples_to_process") or []
+        return bool(plates) and all(
+            (Path(dest) / p / "plots" / "final_results" / f"{p}.txt").exists() for p in plates
+        )
+
+    def _execute_group(self, run_id: str, dest: Path, overrides: dict):
+        """Run one pipeline invocation: in this process, or in a subprocess when parallel."""
+        if self.config.parallel_runs <= 1:
+            self.config.execute_pipeline(
+                data_location=str(dest), dry_run=self.dry_run, run_overrides=overrides,
+            )
+            return
+        self._execute_group_subprocess(run_id, dest, overrides)
+
+    def _execute_group_subprocess(self, run_id: str, dest: Path, overrides: dict):
+        """Snakemake keeps global state (logger, working directory, signal handlers):
+        concurrent runs each get their own process. Output goes to a per-run log."""
+        ref = overrides.get("reference", "default")
+        exec_dir = self.state_dir / "exec"
+        log_dir = self.state_dir / "pipeline_logs"
+        exec_dir.mkdir(parents=True, exist_ok=True)
+        log_dir.mkdir(parents=True, exist_ok=True)
+        cfg_file = exec_dir / f"{run_id}.{ref}.config.json"
+        ovr_file = exec_dir / f"{run_id}.{ref}.overrides.json"
+        cfg_file.write_text(self.config.to_json())
+        ovr_file.write_text(json.dumps(overrides))
+        log_file = log_dir / f"{run_id}.{ref}.log"
+        cmd = [
+            sys.executable, str(Path(__file__).resolve()), "exec-group", str(dest),
+            "--config-json", str(cfg_file), "--overrides-json", str(ovr_file),
+        ]
+        if self.dry_run:
+            cmd.append("--dry-run")
+        logger.info("Run %s [%s]: pipeline subprocess, log %s", run_id, ref, log_file)
+        with open(log_file, "ab") as out:
+            out.write(f"\n=== {_now()} {' '.join(cmd)}\n".encode())
+            out.flush()
+            proc = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT)
+            with self._active_lock:
+                self._children.add(proc)
+            try:
+                rc = proc.wait()
+            finally:
+                with self._active_lock:
+                    self._children.discard(proc)
+        if rc != 0:
+            tail = " ".join(
+                ln.strip() for ln in log_file.read_text(errors="replace").splitlines()[-4:] if ln.strip()
+            )
+            raise RuntimeError(f"pipeline subprocess exited with {rc} (log {log_file}): {tail[-300:]}")
+        for f in (cfg_file, ovr_file):
+            f.unlink(missing_ok=True)
+
+    def _stop_children(self):
+        with self._active_lock:
+            children = list(self._children)
+        for proc in children:
+            if proc.poll() is None:
+                logger.info("Stopping pipeline subprocess %d", proc.pid)
+                proc.terminate()
+
     def launch_pipeline(
         self, info: RunInfo, dest: Path, override_groups: list[dict] | None = None
     ) -> bool:
@@ -536,10 +616,13 @@ class RunWatcher:
                 "snakemake=%s, overrides=%s",
                 info.run_id, info.platform, ref, mc_version, smk_version, overrides,
             )
+            if not self.dry_run and self._group_complete(dest, overrides):
+                # A restart reprocesses 'running' runs; a finished group must not launch
+                # Snakemake again (its onsuccess hook would send a second e-mail).
+                logger.info("Run %s [%s]: all plates already have final_results, group skipped", info.run_id, ref)
+                continue
             try:
-                self.config.execute_pipeline(
-                    data_location=str(dest), dry_run=self.dry_run, run_overrides=overrides,
-                )
+                self._execute_group(info.run_id, dest, overrides)
             except Exception as e:
                 logger.exception("Pipeline failed for %s (reference %s)", info.run_id, ref)
                 errors.append(f"[{ref}] {e}" if len(override_groups) > 1 else str(e))
@@ -623,6 +706,31 @@ class RunWatcher:
             return False
         return True
 
+    def _is_active(self, run_id: str) -> bool:
+        with self._active_lock:
+            return run_id in self._active
+
+    def _dispatch(self, info: RunInfo):
+        """Process a run now (one at a time), or hand it to the pool (parallel mode)."""
+        if self._pool is None:
+            self.process_run(info)
+            return
+        with self._active_lock:
+            if info.run_id in self._active:
+                return
+            self._active.add(info.run_id)
+        logger.info("Run %s queued for processing (up to %d in parallel)", info.run_id, self.config.parallel_runs)
+        self._pool.submit(self._process_in_pool, info)
+
+    def _process_in_pool(self, info: RunInfo):
+        try:
+            self.process_run(info)
+        except Exception:
+            logger.exception("Error processing run %s", info.run_id)
+        finally:
+            with self._active_lock:
+                self._active.discard(info.run_id)
+
     def run(self, once: bool = False):
         """Main watcher loop."""
         logger.info(
@@ -631,19 +739,30 @@ class RunWatcher:
             self.config.poll_interval, self.dry_run, self.state_dir,
         )
         stop_heartbeat = self._start_heartbeat_thread()
+        if self.config.parallel_runs > 1:
+            logger.info(
+                "Parallel mode: up to %d runs at once, %d SLURM run slots",
+                self.config.parallel_runs, self.config.max_concurrent_runs,
+            )
+            self._pool = ThreadPoolExecutor(
+                max_workers=self.config.parallel_runs, thread_name_prefix="run"
+            )
 
         try:
             while True:
                 try:
                     # Re-process runs that need retry: crashes (reset to 'detected' by
                     # _recover_stale_runs) and failed runs still under the retry cap.
-                    recovered = self._conn.execute(
+                    recovered = self.db.query(
                         "SELECT run_id, folder_name, source_path, status, retry_count, failed_at FROM runs "
                         "WHERE status = 'detected' "
                         "   OR (status = 'failed' AND retry_count < ?)",
                         (self.MAX_RETRIES,),
-                    ).fetchall()
-                    recovered = [row for row in recovered if self._retry_due(row)]
+                    )
+                    recovered = [
+                        row for row in recovered
+                        if not self._is_active(row["run_id"]) and self._retry_due(row)
+                    ]
                     for row in recovered:
                         info = RunInfo(
                             folder_name=row["folder_name"],
@@ -653,14 +772,14 @@ class RunWatcher:
                             "Processing %s run: %s (retry_count=%d)",
                             row["status"], info.run_id, row["retry_count"],
                         )
-                        self.process_run(info)
+                        self._dispatch(info)
 
                     new_runs = self.scan_for_new_runs()
                     stable_runs = self.check_stability(new_runs)
 
                     for info in stable_runs:
                         logger.info("Processing stable run: %s", info.run_id)
-                        self.process_run(info)
+                        self._dispatch(info)
 
                     if not recovered and not new_runs and not stable_runs:
                         logger.info("No new or retryable runs found. Waiting.")
@@ -682,6 +801,11 @@ class RunWatcher:
                 time.sleep(self.config.poll_interval)
         finally:
             stop_heartbeat.set()
+            if self._pool is not None:
+                # --once waits for the runs; an interrupted watcher stops its pipelines.
+                if not once:
+                    self._stop_children()
+                self._pool.shutdown(wait=once, cancel_futures=not once)
 
         if self.dry_run:
             print(self.format_summary())
@@ -798,8 +922,17 @@ def watch(
     state_db: Annotated[Path, typer.Option(help="SQLite state database path.")] = _defaults.state_db,
     config: Annotated[Optional[list[str]], typer.Option(help="Pipeline config override KEY=VALUE (repeatable).")] = None,
     max_concurrent_runs: Annotated[int, typer.Option(help="Pipelines allowed to submit to SLURM at once, over all watch/rerun processes of this user (0: no limit).")] = _defaults.max_concurrent_runs,
+    parallel_runs: Annotated[int, typer.Option(help="Runs processed at the same time (1: one after the other). Each pipeline runs in its own subprocess; keep --max-concurrent-runs >= this value.")] = _defaults.parallel_runs,
 ):
     """Monitor for new sequencing runs and launch the pipeline on their Strand-seq plates."""
+    if parallel_runs < 1:
+        typer.echo("--parallel-runs must be at least 1.", err=True)
+        raise typer.Exit(1)
+    if parallel_runs > 1 and 0 < max_concurrent_runs < parallel_runs:
+        typer.echo(
+            f"Warning: --parallel-runs {parallel_runs} but only {max_concurrent_runs} run slots "
+            "(--max-concurrent-runs): the extra runs will wait for a slot.", err=True,
+        )
     pipeline_config = PipelineConfig(
         pipeline_dir=pipeline_dir,
         profile=profile,
@@ -813,6 +946,7 @@ def watch(
         poll_interval=poll_interval,
         state_db=state_db,
         max_concurrent_runs=max_concurrent_runs,
+        parallel_runs=parallel_runs,
     )
     pipeline_config.config_overrides.update(_parse_config_items(config))
 
@@ -968,6 +1102,26 @@ def rerun(
         if data_path.is_dir():
             write_complete_marker(data_path, run_id, completed_at)
     typer.echo(f"Completed: {run_id}")
+
+
+@app.command("exec-group", hidden=True)
+def exec_group(
+    data_location: Annotated[Path, typer.Argument(help="Path to data_location ({dest_base}/{run_id}).")],
+    config_json: Annotated[Path, typer.Option(help="PipelineConfig as JSON (PipelineConfig.to_json).")],
+    overrides_json: Annotated[Path, typer.Option(help="Run overrides of this reference group, as JSON.")],
+    dry_run: Annotated[bool, typer.Option(help="Snakemake dry-run.")] = False,
+):
+    """Run one pipeline invocation (used by `watch --parallel-runs`; exit code 1 on failure)."""
+    logging.basicConfig(
+        level=logging.INFO, stream=sys.stdout,
+        format="%(asctime)s [%(levelname)s] %(message)s",
+    )
+    pipeline_config = PipelineConfig.from_json(config_json.read_text())
+    pipeline_config.execute_pipeline(
+        data_location=str(data_location),
+        dry_run=dry_run,
+        run_overrides=json.loads(overrides_json.read_text()),
+    )
 
 
 @app.command()

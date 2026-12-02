@@ -63,6 +63,7 @@ python watcher.py watch [OPTIONS]
 | `--dry-run-dir` | new temp dir | Where `--dry-run` writes |
 | `--once` | `False` | Single scan cycle then exit |
 | `--max-concurrent-runs` | `2` | Pipelines submitting to SLURM at once, over all `watch`/`rerun` processes of the user (`0`: no limit) |
+| `--parallel-runs` | `1` | Runs processed at the same time (see [Parallel runs](#parallel-runs)) |
 | `-v` / `--verbose` | `False` | Debug logging |
 
 **`--dry-run`** writes nothing outside `--dry-run-dir`:
@@ -135,7 +136,17 @@ python watcher.py mark 2026-05-29_AV233002 --status skipped --note "no Strand-se
 3. Dual-snapshot stability check (one poll interval apart) detects the end of the transfer.
 4. Strand-seq filter (see above). If no plate is left, the run is `skipped`.
 5. The FASTQs of the kept plates (AVITI and Illumina) are symlinked into `{dest-base}/{run_id}/{plate}/fastq/`.
-6. Launches the pipeline via the Snakemake Python API, once per reference (human / mouse plates), which blocks until the SLURM jobs finish. Runs are processed one at a time; failed runs are retried up to 3 times.
+6. Launches the pipeline via the Snakemake Python API, once per reference (human / mouse plates), which blocks until the SLURM jobs finish. Runs are processed one at a time (or `--parallel-runs` at a time); failed runs are retried up to 3 times. A reference group whose plates all have their `final_results` is skipped, so a restart never relaunches a finished group (and never sends its e-mail twice).
+
+## Parallel runs
+
+```bash
+python watcher.py watch --since-year 2025 --parallel-runs 4 --max-concurrent-runs 4
+```
+
+With `--parallel-runs N` (N > 1) the watcher works on up to N runs at once. Each pipeline invocation runs in its own subprocess (`watcher.py exec-group`, hidden command), because Snakemake keeps global state (logger, working directory, signal handlers) and two controllers cannot share a process. The two reference groups of one run still run one after the other. The output of each invocation goes to `~/.mosaicatcher-watcher/pipeline_logs/{run_id}.{reference}.log`.
+
+`--max-concurrent-runs` stays the cap on controllers submitting to SLURM, over all `watch`/`rerun` processes: set it to at least N, or the extra runs wait for a slot. Each controller polls `sacct` and starts local rules on the login node, so raise N step by step and watch the load. Stopping the watcher (Ctrl-C, `kill`) stops its pipeline subprocesses.
 
 ## SLURM load safety
 

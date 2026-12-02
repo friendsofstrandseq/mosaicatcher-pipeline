@@ -9,7 +9,8 @@ import fcntl
 import os
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+import json
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from datetime import datetime
 import logging
@@ -182,6 +183,23 @@ class PipelineConfig:
     # login node; 0 disables the limit.
     max_concurrent_runs: int = 2
     run_slots_dir: Path = Path.home() / ".mosaicatcher-watcher" / "run_slots"
+    # Runs the watcher processes at the same time. 1: one run after the other, in
+    # this process. N > 1: N runs in parallel, each Snakemake controller in its own
+    # subprocess (Snakemake keeps global state, so two cannot share a process).
+    # Raise max_concurrent_runs to at least N, or the extra runs wait for a slot.
+    parallel_runs: int = 1
+
+    def to_json(self) -> str:
+        """Serialise the settings, for a subprocess that executes one pipeline group."""
+        return json.dumps(asdict(self), default=str)
+
+    @classmethod
+    def from_json(cls, text: str) -> "PipelineConfig":
+        data = json.loads(text)
+        for key in ("watch_dir", "dest_base", "pipeline_dir", "state_db", "run_slots_dir"):
+            if key in data:
+                data[key] = Path(data[key])
+        return cls(**data)
 
     def fetch_overrides(self, run_id: str) -> dict:
         """Override in subclass to connect to LIMS/API for per-run config."""

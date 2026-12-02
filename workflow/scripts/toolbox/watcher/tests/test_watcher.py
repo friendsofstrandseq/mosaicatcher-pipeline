@@ -476,3 +476,144 @@ def test_rerun_explicit_reference_is_not_split(cfg, seq_root, pipeline_calls):
     assert res.exit_code == 0, res.output
     assert len(pipeline_calls) == 1
     assert pipeline_calls[0]["overrides"]["reference"] == "hg38"
+
+
+# --- parallel runs ----------------------------------------------------------
+
+
+def test_pipeline_config_json_roundtrip(cfg):
+    cfg.parallel_runs = 4
+    cfg.config_overrides["email_team"] = "team@example.org"
+    back = config_module.PipelineConfig.from_json(cfg.to_json())
+    assert back == cfg
+    assert isinstance(back.dest_base, type(cfg.dest_base))
+
+
+def test_parallel_runs_are_processed_at_the_same_time(cfg, seq_root, monkeypatch):
+    import threading
+
+    cfg.parallel_runs = 3
+    barrier = threading.Barrier(3, timeout=20)  # only passes if 3 runs execute together
+    seen = []
+
+    def fake(self, run_id, dest, overrides):
+        seen.append(run_id)
+        barrier.wait()
+
+    monkeypatch.setattr(RunWatcher, "_execute_group_subprocess", fake)
+    for day in ("2025-04-23", "2025-05-23", "2025-06-30"):
+        make_aviti_run(seq_root / "2025", f"{day}_AV233002_X_1", {"Ap1": 96})
+    w = RunWatcher(cfg)
+    w.run(once=True)  # first snapshot
+    w.run(once=True)  # stable: three runs dispatched, --once waits for them
+    assert sorted(seen) == ["2025-04-23_AV233002", "2025-05-23_AV233002", "2025-06-30_AV233002"]
+    for run_id in seen:
+        assert _status(cfg.state_db, run_id) == "completed"
+
+
+def test_parallel_runs_do_not_dispatch_a_run_twice(cfg, seq_root, monkeypatch):
+    import threading
+
+    cfg.parallel_runs = 2
+    release = threading.Event()
+    calls = []
+
+    def slow(self, run_id, dest, overrides):
+        calls.append(run_id)
+        release.wait(20)
+
+    monkeypatch.setattr(RunWatcher, "_execute_group_subprocess", slow)
+    info_run = make_aviti_run(seq_root / "2025", "2025-04-23_AV233002_X_1", {"Ap1": 96})
+    w = RunWatcher(cfg)
+    w._pool = watcher_module.ThreadPoolExecutor(max_workers=2)
+    infos = w.scan_for_new_runs()
+    w._dispatch(infos[0])
+    w._dispatch(infos[0])  # already active: ignored
+    assert w._is_active(infos[0].run_id)
+    release.set()
+    w._pool.shutdown(wait=True)
+    assert calls == ["2025-04-23_AV233002"]
+    assert not w._is_active(infos[0].run_id)
+
+
+def test_parallel_failure_marks_only_that_run_failed(cfg, seq_root, monkeypatch):
+    cfg.parallel_runs = 2
+
+    def fake(self, run_id, dest, overrides):
+        if run_id.startswith("2025-05"):
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(RunWatcher, "_execute_group_subprocess", fake)
+    make_aviti_run(seq_root / "2025", "2025-04-23_AV233002_X_1", {"Ap1": 96})
+    make_aviti_run(seq_root / "2025", "2025-05-23_AV233002_X_1", {"Bp1": 96})
+    w = RunWatcher(cfg)
+    w.run(once=True)
+    w.run(once=True)
+    assert _status(cfg.state_db, "2025-04-23_AV233002") == "completed"
+    assert _status(cfg.state_db, "2025-05-23_AV233002") == "failed"
+
+
+def test_finished_group_is_not_launched_again(cfg, seq_root, pipeline_calls):
+    """Restart while a run was 'running': the group that finished is skipped (no second e-mail)."""
+    src = make_aviti_run(
+        seq_root / "2025", "2025-04-23_AV233002_X_1",
+        {"AliceRPE1p1": 96, "AlvaroPDAC652lp1": 96},
+    )
+    dest = cfg.dest_base / "2025-04-23_AV233002"
+    _final(dest, "AliceRPE1p1")  # the hg38 group finished before the restart
+    (dest / "AlvaroPDAC652lp1").mkdir()
+    _seed(cfg, "2025-04-23_AV233002", "2025-04-23_AV233002_X_1", src, status="running")
+    w = RunWatcher(cfg)  # recovers 'running' -> 'detected'
+    w.run(once=True)
+    assert [c["overrides"]["reference"] for c in pipeline_calls] == ["mm39"]
+    assert _status(cfg.state_db, "2025-04-23_AV233002") == "completed"
+
+
+def test_subprocess_group_command_and_failure(cfg, tmp_path, monkeypatch):
+    cfg.parallel_runs = 2
+    cmds = []
+
+    class FakePopen:
+        def __init__(self, cmd, stdout=None, stderr=None):
+            cmds.append(cmd)
+            self.returncode = 0 if "good" in cmd[3] else 3
+            stdout.write(b"Traceback...\nValueError: nope\n")
+
+        def wait(self):
+            return self.returncode
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(watcher_module.subprocess, "Popen", FakePopen)
+    w = RunWatcher(cfg)
+    w._execute_group_subprocess("good_run", tmp_path / "good_run", {"reference": "hg38", "samples_to_process": ["A"]})
+    assert cmds[0][2:4] == [str(watcher_module.Path(watcher_module.__file__).resolve()), "exec-group"] or "exec-group" in cmds[0]
+    assert "--dry-run" not in cmds[0]
+    assert not list((w.state_dir / "exec").glob("good_run*"))  # temp files cleaned
+    with pytest.raises(RuntimeError, match="exited with 3.*ValueError: nope"):
+        w._execute_group_subprocess("bad_run", tmp_path / "bad_run", {"reference": "mm39"})
+
+
+def test_exec_group_command_runs_the_pipeline(cfg, tmp_path, pipeline_calls):
+    cfg_file = tmp_path / "cfg.json"
+    ovr_file = tmp_path / "ovr.json"
+    cfg_file.write_text(cfg.to_json())
+    ovr_file.write_text('{"reference": "mm39", "samples_to_process": ["A"]}')
+    result = runner.invoke(
+        app, ["exec-group", str(tmp_path / "run"), "--config-json", str(cfg_file), "--overrides-json", str(ovr_file)]
+    )
+    assert result.exit_code == 0, result.output
+    assert pipeline_calls == [
+        {
+            "data_location": str(tmp_path / "run"),
+            "dry_run": False,
+            "nolock": False,
+            "overrides": {"reference": "mm39", "samples_to_process": ["A"]},
+        }
+    ]
+
+
+def test_watch_rejects_zero_parallel_runs(tmp_path):
+    result = runner.invoke(app, ["watch", "--once", "--parallel-runs", "0", "--state-db", str(tmp_path / "x.db")])
+    assert result.exit_code == 1
