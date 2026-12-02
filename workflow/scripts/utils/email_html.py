@@ -41,6 +41,48 @@ STAGES = [
 ]
 
 
+# Dark theme (Apple Mail, iOS Mail and other clients that honour prefers-color-scheme).
+# The light design stays inline; each rule below re-colours one inline colour, matched by its
+# `style` text. email_html_test.py checks that every selector still matches the built HTML.
+DARK_RULES = [
+    ('[style*="max-width:620px"]', "background:#161a22;color:#e5e7eb"),  # the card
+    ('[style*="color:#111827"]', "color:#f3f4f6"),
+    ('[style*="color:#1f2937"]', "color:#e5e7eb"),
+    ('[style*="color:#374151"]', "color:#d1d5db"),
+    ('[style*="color:#4b5563"]', "color:#d1d5db"),
+    ('[style*="color:#6b7280"]', "color:#9ca3af"),
+    ('[style*="color:#9ca3af"]', "color:#6b7280"),
+    ('[style*="color:#d1d5db"]', "color:#4b5563"),
+    ('[style*="color:#4f46e5"]', "color:#a5b4fc"),
+    ('[style*="color:#2563eb"]', "color:#60a5fa"),
+    ('[style*="color:#b91c1c"]', "color:#fca5a5"),
+    ('[style*="color:#dc2626"]', "color:#f87171"),
+    ('[style*="color:#92400e"]', "color:#fcd34d"),
+    ('[style*="color:#d97706"]', "color:#fbbf24"),
+    ('[style*="color:#991b1b"]', "color:#fca5a5"),
+    ('[style*="color:#3730a3"]', "color:#c7d2fe"),
+    ('[style*="background:#eef2ff"]', "background:#262a52"),
+    ('[style*="background:#fee2e2"]', "background:#4a1d1d"),
+    ('[style*="background:#fef3c7"]', "background:#3d2e0a"),
+    ('[style*="background:#fffbeb"]', "background:#2a2410"),
+    ('[style*="background:#f3f4f6"]', "background:#0f1218"),
+    ('[style*="background:#e5e7eb"]', "background:#2a303b"),
+    ('[style*="background:#111827"]', "background:#0b0d12"),
+    ('[style*="solid #e5e7eb"]', "border-color:#2a303b"),
+    ('[style*="solid #f1f2f4"]', "border-color:#232833"),
+    ('[style*="solid #f3f4f6"]', "border-color:#232833"),
+    ('[style*="solid #fde68a"]', "border-color:#5b4a14"),
+]
+
+
+def dark_css():
+    rules = "".join("{}{{{}!important}}".format(sel, decl.replace(";", "!important;")) for sel, decl in DARK_RULES)
+    return (
+        ":root{color-scheme:light dark;supported-color-schemes:light dark}"
+        "@media (prefers-color-scheme:dark){body{background:#0b0d12!important}" + rules + "}"
+    )
+
+
 # ------------------------------------------------------------- recipients
 def _norm(text):
     text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
@@ -385,7 +427,12 @@ def build_html(status, config, samples_info, container=None, log_text="", start=
         '<table role="presentation" width="620" align="center" cellpadding="0" cellspacing="0" style="max-width:620px;width:100%;margin:0 auto;'
         'border-collapse:separate;font-family:{};font-size:15px;line-height:1.5;color:#1f2937;background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;overflow:hidden;">\n{}</table>\n'.format(FONT, rows)
     )
-    return '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"></head><body style="margin:0;padding:16px 0;background:#e9ebef;">{}</body></html>'.format(card)
+    head = (
+        '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<meta name="color-scheme" content="light dark"><meta name="supported-color-schemes" content="light dark">'
+        "<style>{}</style>".format(dark_css())
+    )
+    return '<!DOCTYPE html><html><head>{}</head><body style="margin:0;padding:16px 0;background:#e9ebef;">{}</body></html>'.format(head, card)
 
 
 def _duration(start, end):
