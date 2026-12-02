@@ -37,14 +37,19 @@ MODULE_FLAGS = [
     ("genome_browsing_files_generation", "genome browser files"),
 ]
 
-# Logo of the original banner (4 lines); shown above the title for MosaiCatcher.
+# Logo (figlet "slant"), drawn in a teal -> indigo -> fuchsia gradient.
 LOGO = r"""
- __  __              _  ___      _      _
-|  \/  |___ ___ __ _(_)/ __|__ _| |_ __| |_  ___ _ _
-| |\/| / _ (_-</ _` | | (__/ _` |  _/ _| ' \/ -_) '_|
-|_|  |_\___/__/\__,_|_|\___\__,_|\__\__|_||_\___|_|
+    __  ___                 _ ______      __       __
+   /  |/  /___  _________ _(_) ____/___ _/ /______/ /_  ___  _____
+  / /|_/ / __ \/ ___/ __ `/ / /   / __ `/ __/ ___/ __ \/ _ \/ ___/
+ / /  / / /_/ (__  ) /_/ / / /___/ /_/ / /_/ /__/ / / /  __/ /
+/_/  /_/\____/____/\__,_/_/\____/\__,_/\__/\___/_/ /_/\___/_/
 """.strip("\n").splitlines()
 LOGO_WIDTH = max(len(l) for l in LOGO)
+TAGLINE = "Strand-seq structural variant calling"
+GRADIENT = [(20, 184, 166), (99, 102, 241), (217, 70, 239)]
+BOX_MAX_WIDTH = 80
+LABEL_WIDTH = 12
 
 CATEGORY_ORDER = [
     "I/O",
@@ -63,7 +68,7 @@ class Style:
     """ANSI styling that degrades to plain text. Only colours readable on both
     dark and light terminals are used (no black, no dark blue)."""
 
-    CODES = {"bold": "1", "cyan": "36", "green": "32", "yellow": "33", "red": "31"}
+    CODES = {"bold": "1", "dim": "2", "cyan": "36", "green": "32", "yellow": "33", "red": "31", "magenta": "35"}
 
     def __init__(self, enabled=False):
         self.enabled = enabled
@@ -80,6 +85,8 @@ def use_color(stream=None):
     stream = stream if stream is not None else sys.stdout
     if os.environ.get("NO_COLOR") or os.environ.get("TERM") == "dumb":
         return False
+    if os.environ.get("FORCE_COLOR"):
+        return True
     try:
         return bool(stream.isatty())
     except Exception:
@@ -177,35 +184,114 @@ def banner_rows(config, samples=None):
     return rows
 
 
-def render_banner(config, samples=None, container=None, name="MosaiCatcher", width=100, color=False, logo=True):
+def _blend(t):
+    """Colour at position t (0..1) of the gradient."""
+    pos = max(0.0, min(1.0, t)) * (len(GRADIENT) - 1)
+    i = min(int(pos), len(GRADIENT) - 2)
+    frac = pos - i
+    a, b = GRADIENT[i], GRADIENT[i + 1]
+    return tuple(int(a[k] + (b[k] - a[k]) * frac) for k in range(3))
+
+
+def _fg(rgb):
+    if os.environ.get("COLORTERM", "").lower() in ("truecolor", "24bit"):
+        return "\033[38;2;%d;%d;%dm" % rgb
+    r, g, b = (round(c / 255 * 5) for c in rgb)  # nearest colour of the 256-colour cube
+    return "\033[38;5;%dm" % (16 + 36 * r + 6 * g + b)
+
+
+def gradient(text, color, offset=0, total=None):
+    """Colour each character along the gradient (spaces untouched)."""
+    if not color:
+        return text
+    total = max((total or len(text)) - 1, 1)
+    out = [ch if ch == " " else _fg(_blend((i + offset) / total)) + ch for i, ch in enumerate(text)]
+    return "".join(out) + "\033[0m"
+
+
+def _seg(st, text, style):
+    return st(text, *style.split()) if style else text
+
+
+def _box(title, rows, width, st, unicode_ok=True):
+    """Rounded box. ``rows`` is a list of rows; a row is a list of (text, style) segments."""
+    tl, tr, bl, br, h, v = ("╭", "╮", "╰", "╯", "─", "│") if unicode_ok else ("+", "+", "+", "+", "-", "|")
+    inner = width - 4
+    out = [st(f"{tl}{h} ", "dim") + st(title, "bold") + st(f" {h * (width - 5 - len(title))}{tr}", "dim")]
+    for row in rows:
+        used = sum(len(t) for t, _ in row)
+        body = "".join(_seg(st, t, sty) for t, sty in row)
+        out.append(st(f"{v} ", "dim") + body + " " * max(inner - used, 0) + st(f" {v}", "dim"))
+    out.append(st(f"{bl}{h * (width - 2)}{br}", "dim"))
+    return out
+
+
+def _kv_rows(label, lines, inner):
+    """Label column + value lines wrapped to the box width."""
+    rows, first = [], True
+    for line in lines:
+        pieces = textwrap.wrap(str(line), width=inner - LABEL_WIDTH, break_long_words=True, break_on_hyphens=False) or [""]
+        for piece in pieces:
+            rows.append([(f"{label:<{LABEL_WIDTH}}" if first else " " * LABEL_WIDTH, "cyan"), (piece, "")])
+            first = False
+    return rows
+
+
+def _module_rows(config, inner, unicode_ok=True):
+    on_mark, off_mark = ("✔ ", "· ") if unicode_ok else ("[x] ", "[ ] ")
+    cells = [(label, config.get(key) is True) for key, label in MODULE_FLAGS]
+    col_w = max(len(label) for label, _ in cells) + len(on_mark) + 2
+    per_row = max(1, inner // col_w)
+    rows = []
+    for i in range(0, len(cells), per_row):
+        row = []
+        for label, on in cells[i:i + per_row]:
+            pad = " " * (col_w - len(on_mark) - len(label))
+            row += [(on_mark, "green") if on else (off_mark, "dim"), (label + pad, "" if on else "dim")]
+        rows.append(row)
+    return rows
+
+
+def render_banner(config, samples=None, container=None, name="MosaiCatcher", width=100, color=False, logo=True, unicode_ok=True):
     """Return the start banner as a string (no trailing newline).
 
-    The ASCII logo is added for MosaiCatcher when the terminal is wide enough."""
+    Logo (MosaiCatcher only, when the terminal is wide enough), a gradient rule with
+    the version, then boxes: Run, Pipeline and Modules (on / off)."""
     st = Style(color)
+    box_w = max(56, min(width, BOX_MAX_WIDTH))
+    inner = box_w - 4
+    rows = dict(banner_rows(config, samples))
+    version = get_version(config)
     out = []
-    if logo and name == "MosaiCatcher" and width >= LOGO_WIDTH + 2:
-        out += [st(line, "yellow") for line in LOGO] + [""]
-    out.append(st(f"{name} v{get_version(config)}", "bold", "green"))
-    image = short_container(container)
-    if image:
-        out.append(f"container: {image}")
+
+    rule_char = "━" if unicode_ok else "-"
+    if logo and name == "MosaiCatcher" and box_w >= LOGO_WIDTH + 2:
+        total = LOGO_WIDTH + 2 * len(LOGO)
+        out += [gradient(line, color, offset=2 * i, total=total) for i, line in enumerate(LOGO)]
+        out.append(gradient(rule_char * LOGO_WIDTH, color, offset=2 * len(LOGO) // 2, total=total))
+        out.append(st(TAGLINE, "bold") + st(f"   v{version}", "bold", "green"))
+    else:
+        out.append(st(f"{name} v{version}", "bold", "green"))
     out.append("")
 
-    label_w = 12
-    for label, lines in banner_rows(config, samples):
-        indent = " " * (2 + label_w)
-        first = True
-        for line in lines:
-            wrapped = _wrap(line, width - len(indent), "")
-            for i, piece in enumerate(wrapped):
-                if first and i == 0:
-                    out.append("  " + st(f"{label:<{label_w}}", "cyan") + piece)
-                else:
-                    out.append(indent + piece)
-            first = False
+    run = _kv_rows("Input", rows["Input"], inner) + _kv_rows("Samples", rows["Samples"], inner) + _kv_rows("Output", rows["Output"], inner)
+    out += _box("Run", run, box_w, st, unicode_ok)
+
+    pipeline = []
+    image = short_container(container)
+    if image:
+        pipeline += _kv_rows("Container", [image], inner)
+    pipeline += _kv_rows("Reference", rows["Reference"], inner)
+    pipeline += _kv_rows("Paired-end", rows["Paired-end"], inner)
+    pipeline += _kv_rows("Ashleys", rows["Ashleys"], inner)
+    if config.get("window"):
+        pipeline += _kv_rows("Window", [f"{config['window']} bp"], inner)
+    out += _box("Pipeline", pipeline, box_w, st, unicode_ok)
+    out += _box("Modules", _module_rows(config, inner, unicode_ok), box_w, st, unicode_ok)
+
     out.append("")
-    out.append(f"Documentation: {DOCS_URL}")
-    out.append("All options:   snakemake ... --config list_commands=True")
+    out.append(st("Documentation  ", "dim") + DOCS_URL)
+    out.append(st("All options    ", "dim") + "snakemake ... --config list_commands=True")
     return "\n".join(out)
 
 
@@ -219,6 +305,7 @@ def pipeline_aesthetic_start(config, samples=None, container=None, name="MosaiCa
         name=name,
         width=width or terminal_width(),
         color=use_color(stream),
+        unicode_ok=str(getattr(stream, "encoding", "") or "").lower().replace("-", "") in ("utf8", "utf8sig"),
     )
     print(text + "\n", file=stream)
 
