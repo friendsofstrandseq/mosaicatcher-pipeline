@@ -1,9 +1,15 @@
 [workspace]
 name = "mosaicatcher-pipeline"
-version = "2.5.1"
+version = "2.5.2"
 description = "Snakemake workflow for SV calling from single-cell Strand-seq data"
 channels = ["conda-forge", "bioconda"]
 platforms = ["linux-64"]
+
+# One OpenBLAS thread for the Snakemake controller itself (it imports numpy, which
+# otherwise starts one idle thread per host core). Jobs still get their `threads`:
+# Snakemake sets OPENBLAS_NUM_THREADS/OMP_NUM_THREADS per job.
+[activation.env]
+OPENBLAS_NUM_THREADS = "1"
 
 [tasks]
 snakemake-dry-run = "snakemake --cores 1 --configfile .tests/config/simple_config_mosaicatcher.yaml --sdm conda --conda-frontend mamba --dry-run"

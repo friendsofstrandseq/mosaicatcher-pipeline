@@ -62,6 +62,7 @@ python watcher.py watch [OPTIONS]
 | `--dry-run` | `False` | No side effects, see below |
 | `--dry-run-dir` | new temp dir | Where `--dry-run` writes |
 | `--once` | `False` | Single scan cycle then exit |
+| `--max-concurrent-runs` | `2` | Pipelines submitting to SLURM at once, over all `watch`/`rerun` processes of the user (`0`: no limit) |
 | `-v` / `--verbose` | `False` | Debug logging |
 
 **`--dry-run`** writes nothing outside `--dry-run-dir`:
@@ -91,6 +92,8 @@ The run's source folder is found from the DB, or else by searching `--watch-dir`
 | `--mouse-plate-pattern` / `--mouse-reference` | (same as watch) | Mouse plate handling |
 | `--nolock` | `False` | Skip the Snakemake working-directory lock |
 | `--dry-run` | `False` | Run Snakemake in dry-run mode (DB untouched) |
+| `--max-concurrent-runs` | `2` | Same limit as for `watch` (shared slots) |
+| `-v` / `--verbose` | `False` | Debug logging |
 
 ### `mark` — Set a run's status by hand
 
@@ -133,6 +136,21 @@ python watcher.py mark 2026-05-29_AV233002 --status skipped --note "no Strand-se
 4. Strand-seq filter (see above). If no plate is left, the run is `skipped`.
 5. The FASTQs of the kept plates (AVITI and Illumina) are symlinked into `{dest-base}/{run_id}/{plate}/fastq/`.
 6. Launches the pipeline via the Snakemake Python API, once per reference (human / mouse plates), which blocks until the SLURM jobs finish. Runs are processed one at a time; failed runs are retried up to 3 times.
+
+## SLURM load safety
+
+- Submission rate, status-check cadence, `jobs` and `local-cores` come from the
+  profile (`max-jobs-per-timespan`, `slurm-init-seconds-before-status-checks`,
+  ...). Missing keys fall back to the CLI defaults rather than the unlimited API
+  defaults (100 jobs/1 s, which never throttles in practice), 150 jobs and 16
+  local cores.
+- Run slots: at most `--max-concurrent-runs` pipelines (default 2) submit to
+  SLURM at the same time, counted over every `watch` and `rerun` process of the
+  user (flock()ed files in `~/.mosaicatcher-watcher/run_slots/`, released by the
+  kernel even if a process is killed). A further `rerun` waits for a free slot.
+  Dry runs do not take a slot.
+- A failed run is retried twice, after 1 h then 2 h (`MAX_RETRIES = 3`
+  attempts in total), not at the next poll. A failed reorganisation counts too.
 
 ## State
 

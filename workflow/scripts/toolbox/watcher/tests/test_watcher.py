@@ -166,12 +166,29 @@ def test_failed_pipeline_is_retried_up_to_cap(cfg, seq_root, monkeypatch):
         raise RuntimeError("At least one job did not complete successfully.")
 
     monkeypatch.setattr(config_module.PipelineConfig, "execute_pipeline", boom)
+    monkeypatch.setattr(RunWatcher, "RETRY_BACKOFF_SECONDS", 0)
     make_aviti_run(seq_root / "2026", "2026-09-08_AV233002_Hasenfeld_1", {"Ap1": 96})
     w = RunWatcher(cfg)
     for _ in range(6):
         w.run(once=True)
     assert len(calls) == RunWatcher.MAX_RETRIES
     assert _status(cfg.state_db, "2026-09-08_AV233002") == "failed"
+
+
+def test_failed_pipeline_waits_before_retry(cfg, seq_root, monkeypatch):
+    """A run that just failed is not relaunched at the next poll (retry backoff)."""
+    calls = []
+
+    def boom(self, data_location, dry_run=False, nolock=False, run_overrides=None):
+        calls.append(1)
+        raise RuntimeError("At least one job did not complete successfully.")
+
+    monkeypatch.setattr(config_module.PipelineConfig, "execute_pipeline", boom)
+    make_aviti_run(seq_root / "2026", "2026-09-09_AV233002_Hasenfeld_1", {"Ap1": 96})
+    w = RunWatcher(cfg)
+    for _ in range(4):
+        w.run(once=True)
+    assert len(calls) == 1
 
 
 def test_mixed_run_one_invocation_per_reference(cfg, seq_root, pipeline_calls):

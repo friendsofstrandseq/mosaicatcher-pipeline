@@ -32,6 +32,11 @@ from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+# Before anything imports numpy (Snakemake does): OpenBLAS would otherwise start
+# one idle thread per core of the login node (~130 per process), against a
+# per-user limit of 1000 tasks. Snakemake still sets the thread count per job.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
 from config import PipelineConfig
 from runs import (
     ILLUMINA,
@@ -93,7 +98,7 @@ def _coerce_config_value(raw: str):
 class StateDB:
     """SQLite run state. Opening it creates/migrates the schema, nothing else."""
 
-    _EXTRA_COLUMNS = {"platform": "TEXT", "plates": "TEXT", "note": "TEXT"}
+    _EXTRA_COLUMNS = {"platform": "TEXT", "plates": "TEXT", "note": "TEXT", "failed_at": "TEXT"}
 
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -239,6 +244,12 @@ class RunWatcher:
     """
 
     MAX_RETRIES = 3
+    # Wait before retrying a failed run: 1 h, then 2 h (MAX_RETRIES = 3 attempts in
+    # total). A run that fails for a systematic reason (bad partition, broken
+    # environment, ...) used to be relaunched at the next poll; on 2026-11-23 three
+    # back-to-back launches of the same run submitted 8,622 jobs that all failed
+    # within 85 min.
+    RETRY_BACKOFF_SECONDS = 3600
 
     def __init__(
         self,
@@ -534,11 +545,7 @@ class RunWatcher:
                 errors.append(f"[{ref}] {e}" if len(override_groups) > 1 else str(e))
 
         if errors:
-            row = self.db.get(info.run_id)
-            retry_count = (row["retry_count"] if row else 0) + 1
-            self._set_status(
-                info.run_id, "failed", error=" | ".join(errors), retry_count=retry_count
-            )
+            self._mark_failed(info.run_id, " | ".join(errors))
             return False
 
         completed_at = _now()
@@ -575,7 +582,7 @@ class RunWatcher:
             dest = self.reorganise_run(info, plan)
         except Exception as e:
             logger.exception("Reorganisation failed for %s", info.run_id)
-            self._set_status(info.run_id, "failed", error=f"reorganise: {e}")
+            self._mark_failed(info.run_id, f"reorganise: {e}")
             self._record(info, "failed", plan, f"reorganise: {e}")
             return
 
@@ -588,6 +595,33 @@ class RunWatcher:
             ("snakemake dry-run OK" if self.dry_run else "completed")
             if ok else f"FAILED: {(row['error'] or '')[:200]}",
         )
+
+    def _mark_failed(self, run_id: str, error: str):
+        """Record a failure with its retry count and time (drives the retry backoff)."""
+        row = self.db.get(run_id)
+        retry_count = (row["retry_count"] if row else 0) + 1
+        self._set_status(
+            run_id,
+            "failed",
+            error=error,
+            retry_count=retry_count,
+            failed_at=datetime.now(timezone.utc).isoformat(),
+        )
+
+    def _retry_due(self, row) -> bool:
+        """True when a failed run has waited long enough to be retried."""
+        if row["status"] != "failed" or not row["failed_at"]:
+            return True
+        wait = self.RETRY_BACKOFF_SECONDS * 2 ** max(row["retry_count"] - 1, 0)
+        failed_at = datetime.fromisoformat(row["failed_at"])
+        elapsed = (datetime.now(timezone.utc) - failed_at).total_seconds()
+        if elapsed < wait:
+            logger.info(
+                "Run %s failed %d min ago: next retry in %d min (retry_count=%d)",
+                row["run_id"], elapsed // 60, (wait - elapsed) // 60, row["retry_count"],
+            )
+            return False
+        return True
 
     def run(self, once: bool = False):
         """Main watcher loop."""
@@ -604,11 +638,12 @@ class RunWatcher:
                     # Re-process runs that need retry: crashes (reset to 'detected' by
                     # _recover_stale_runs) and failed runs still under the retry cap.
                     recovered = self._conn.execute(
-                        "SELECT run_id, folder_name, source_path, status, retry_count FROM runs "
+                        "SELECT run_id, folder_name, source_path, status, retry_count, failed_at FROM runs "
                         "WHERE status = 'detected' "
                         "   OR (status = 'failed' AND retry_count < ?)",
                         (self.MAX_RETRIES,),
                     ).fetchall()
+                    recovered = [row for row in recovered if self._retry_due(row)]
                     for row in recovered:
                         info = RunInfo(
                             folder_name=row["folder_name"],
@@ -762,6 +797,7 @@ def watch(
     poll_interval: Annotated[int, typer.Option(help="Seconds between scan cycles.")] = _defaults.poll_interval,
     state_db: Annotated[Path, typer.Option(help="SQLite state database path.")] = _defaults.state_db,
     config: Annotated[Optional[list[str]], typer.Option(help="Pipeline config override KEY=VALUE (repeatable).")] = None,
+    max_concurrent_runs: Annotated[int, typer.Option(help="Pipelines allowed to submit to SLURM at once, over all watch/rerun processes of this user (0: no limit).")] = _defaults.max_concurrent_runs,
 ):
     """Monitor for new sequencing runs and launch the pipeline on their Strand-seq plates."""
     pipeline_config = PipelineConfig(
@@ -776,6 +812,7 @@ def watch(
         mouse_reference=mouse_reference,
         poll_interval=poll_interval,
         state_db=state_db,
+        max_concurrent_runs=max_concurrent_runs,
     )
     pipeline_config.config_overrides.update(_parse_config_items(config))
 
@@ -810,6 +847,7 @@ def rerun(
     config: Annotated[Optional[list[str]], typer.Option(help="Pipeline config override KEY=VALUE (repeatable).")] = None,
     auto: Annotated[bool, typer.Option("--auto/--no-auto", help="Derive paired_end/plate/reference overrides from the run's source folder.")] = True,
     nolock: Annotated[bool, typer.Option("--nolock", help="Do not lock the working directory (resume after a killed run left a stale lock). Make sure no other Snakemake run writes the same files.")] = False,
+    max_concurrent_runs: Annotated[int, typer.Option(help="Pipelines allowed to submit to SLURM at once, over all watch/rerun processes of this user (0: no limit).")] = _defaults.max_concurrent_runs,
 ):
     """Re-run the pipeline for a specific data_location.
 
@@ -842,6 +880,7 @@ def rerun(
         mouse_plate_pattern=mouse_plate_pattern,
         mouse_reference=mouse_reference,
         state_db=state_db,
+        max_concurrent_runs=max_concurrent_runs,
     )
 
     if samples and exclude_samples:
