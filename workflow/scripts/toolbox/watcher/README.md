@@ -138,6 +138,15 @@ python watcher.py mark 2026-05-29_AV233002 --status skipped --note "no Strand-se
 5. The FASTQs of the kept plates (AVITI and Illumina) are symlinked into `{dest-base}/{run_id}/{plate}/fastq/`.
 6. Launches the pipeline via the Snakemake Python API, once per reference (human / mouse plates), which blocks until the SLURM jobs finish. Runs are processed one at a time (or `--parallel-runs` at a time); failed runs are retried up to 3 times. A reference group whose plates all have their `final_results` is skipped, so a restart never relaunches a finished group (and never sends its e-mail twice).
 
+## Rerun triggers
+
+By default Snakemake also reruns a finished job when the rule code, its parameters or
+its software environment changed. Moving the watcher to a new pipeline version (or
+restarting it on a half-finished run) would then recompute work that is already done.
+The watcher therefore only reruns a job when its inputs are newer or changed
+(`mtime`, `input`). Set `rerun-triggers` in the Snakemake profile to change this, e.g.
+`rerun-triggers: [mtime, input, params, software-env, code]` for Snakemake's own default.
+
 ## Parallel runs
 
 ```bash

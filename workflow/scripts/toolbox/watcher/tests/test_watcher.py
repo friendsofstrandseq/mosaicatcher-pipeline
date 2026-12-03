@@ -653,3 +653,21 @@ def test_run_with_alias_is_found_by_rerun_lookup(cfg, seq_root):
     make_aviti_run(seq_root / "2026", "2026-11-30_AV233002_Hasenfeld_2", {"Bp1": 96})
     info = watcher_module.find_run_source(cfg, "2026-11-30_AV233002-Hasenfeld")
     assert info is not None and info.folder_name.endswith("Hasenfeld_2")
+
+
+# ------------------------------------------------------------- rerun triggers
+def test_rerun_triggers_default_ignores_code_and_environment_changes():
+    names = config_module.rerun_trigger_names({})
+    assert names == ["mtime", "input"]
+    assert "code" not in names and "software-env" not in names and "params" not in names
+
+
+def test_rerun_triggers_come_from_the_profile():
+    assert config_module.rerun_trigger_names({"rerun-triggers": ["mtime"]}) == ["mtime"]
+    assert config_module.rerun_trigger_names({"rerun-triggers": "Software_Env"}) == ["software-env"]
+
+
+@pytest.mark.parametrize("bad", [["nope"], [], ["mtime", "timestamp"]])
+def test_rerun_triggers_reject_unknown_names(bad):
+    with pytest.raises(ValueError, match="rerun-triggers"):
+        config_module.rerun_trigger_names({"rerun-triggers": bad})

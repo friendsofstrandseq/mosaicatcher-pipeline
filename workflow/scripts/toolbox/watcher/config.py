@@ -31,6 +31,12 @@ SAFE_LOCAL_CORES = 16
 SAFE_MAX_JOBS_PER_TIMESPAN = "100/1s"
 SAFE_MAX_STATUS_CHECKS_PER_SECOND = 0.1
 SAFE_INIT_SECONDS_BEFORE_STATUS_CHECKS = 60
+# What makes Snakemake rerun a job that already has its output. Snakemake's own default
+# also reruns on changed code, parameters and software environment, so moving the
+# watcher to a new pipeline version (or restarting it) would recompute finished work.
+# The watcher only reruns a job when its inputs are newer or changed.
+SAFE_RERUN_TRIGGERS = ("mtime", "input")
+RERUN_TRIGGERS = ("mtime", "params", "input", "software-env", "code")
 
 
 @contextmanager
@@ -86,6 +92,19 @@ def _expand_user_vars(value):
 
 def _current_year() -> int:
     return datetime.now().year
+
+
+def rerun_trigger_names(profile: dict) -> list:
+    """Names of the rerun triggers: `rerun-triggers` of the profile, else SAFE_RERUN_TRIGGERS."""
+    raw = profile.get("rerun-triggers", SAFE_RERUN_TRIGGERS)
+    names = [raw] if isinstance(raw, str) else list(raw)
+    names = [str(n).strip().lower().replace("_", "-") for n in names]
+    unknown = [n for n in names if n not in RERUN_TRIGGERS]
+    if unknown or not names:
+        raise ValueError(
+            "rerun-triggers: unknown or empty (%s); choose among %s" % (", ".join(unknown) or "empty", ", ".join(RERUN_TRIGGERS))
+        )
+    return names
 
 
 def _load_profile(profile_path: Path) -> dict:
@@ -261,6 +280,7 @@ class PipelineConfig:
             StorageSettings,
         )
         from snakemake.settings.types import MaxJobsPerTimespan
+        from snakemake.settings.enums import RerunTrigger
         from snakemake_executor_plugin_slurm import (
             ExecutorSettings as SlurmExecutorSettings,
         )
@@ -365,6 +385,7 @@ class PipelineConfig:
                 dag_settings=DAGSettings(
                     targets=frozenset({"all"}),
                     force_incomplete=prof.get("rerun-incomplete", True),
+                    rerun_triggers=frozenset(RerunTrigger[n.upper().replace("-", "_")] for n in rerun_trigger_names(prof)),
                 )
             )
 
