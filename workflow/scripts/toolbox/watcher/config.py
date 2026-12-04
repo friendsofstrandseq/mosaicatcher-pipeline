@@ -17,9 +17,22 @@ import logging
 
 import yaml
 
-from runs import DEFAULT_MOUSE_PLATE_PATTERN, DEFAULT_MOUSE_REFERENCE, classify_run
+from runs import (
+    DEFAULT_MOUSE_PLATE_PATTERN,
+    DEFAULT_MOUSE_REFERENCE,
+    classify_run,
+    missing_final_results,
+)
 
 logger = logging.getLogger(__name__)
+
+# Pipeline modes whose targets are not plots/final_results/{sample}.txt
+MODES_WITHOUT_FINAL_RESULTS = ("ashleys_pipeline_only", "breakpointR_only", "whatshap_only")
+
+
+class IncompleteRunError(RuntimeError):
+    """Snakemake reported success, but plates are missing their final results."""
+
 
 # SLURM load safety defaults, used when the profile does not set the key
 # (see "Being nice to SLURM" in the docs and the EMBL v9 profiles).
@@ -220,6 +233,23 @@ class PipelineConfig:
                 data[key] = Path(data[key])
         return cls(**data)
 
+    def verify_outputs(self, config: dict, data_location: str) -> None:
+        """Raise IncompleteRunError when a requested plate has no final_results.
+
+        Snakemake can end successfully although restarted jobs were never
+        resubmitted (issue #172), so its exit status alone is not enough.
+        """
+        if any(str(config.get(mode, False)).lower() == "true" for mode in MODES_WITHOUT_FINAL_RESULTS):
+            return
+        plates = list(config.get("samples_to_process") or [])
+        missing = missing_final_results(Path(data_location), plates)
+        if missing:
+            total = f" of {len(plates)}" if plates else ""
+            raise IncompleteRunError(
+                f"Snakemake reported success but {len(missing)}{total} plates have no "
+                f"final_results: {', '.join(missing)}"
+            )
+
     def fetch_overrides(self, run_id: str) -> dict:
         """Override in subclass to connect to LIMS/API for per-run config."""
         return {}
@@ -312,6 +342,7 @@ class PipelineConfig:
         config.update(run_overrides or {})
         config["data_location"] = data_location
         config.update(self.fetch_overrides(run_id))
+        requested = dict(config)  # lists move to a configfile below
         config, extra_configfiles = self.split_structured_config(config, data_location)
 
         # --- Resources ---
@@ -432,5 +463,7 @@ class PipelineConfig:
                 ),
             )
 
+        if not dry_run:
+            self.verify_outputs(requested, data_location)
         logger.info("Snakemake API execution completed successfully.")
         return True

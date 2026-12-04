@@ -1,6 +1,7 @@
 """Watcher behaviour: multi-year scan, statuses, dry-run isolation, DB, CLI."""
 
 import sqlite3
+import sys
 from pathlib import Path
 
 import pytest
@@ -8,7 +9,9 @@ from typer.testing import CliRunner
 
 import config as config_module
 import watcher as watcher_module
+from config import IncompleteRunError
 from conftest import make_aviti_run, make_illumina_run
+from runs import missing_final_results
 from watcher import RunWatcher, StateDB, app, dest_state
 
 runner = CliRunner()
@@ -671,3 +674,78 @@ def test_rerun_triggers_come_from_the_profile():
 def test_rerun_triggers_reject_unknown_names(bad):
     with pytest.raises(ValueError, match="rerun-triggers"):
         config_module.rerun_trigger_names({"rerun-triggers": bad})
+
+
+# ------------------------------------------- success without final results (#172)
+def _dest_with(tmp_path, done, missing):
+    dest = tmp_path / "2025-08-01_AV233002"
+    for p in done + missing:
+        (dest / p / "bam").mkdir(parents=True)
+    for p in done:
+        f = dest / p / "plots" / "final_results" / f"{p}.txt"
+        f.parent.mkdir(parents=True)
+        f.write_text("")
+    (dest / "config").mkdir()
+    (dest / "log").mkdir()
+    return dest
+
+
+def test_missing_final_results_lists_requested_plates_without_target(tmp_path):
+    dest = _dest_with(tmp_path, ["A"], ["B", "C"])
+    assert missing_final_results(dest, ["A", "B"]) == ["B"]
+
+
+def test_missing_final_results_without_selection_checks_every_plate_folder(tmp_path):
+    dest = _dest_with(tmp_path, ["A"], ["B"])
+    (dest / "notes").mkdir()  # no bam/ or fastq/: not a plate
+    assert missing_final_results(dest, []) == ["B"]
+
+
+def test_incomplete_run_is_an_error(cfg, tmp_path):
+    dest = _dest_with(tmp_path, ["A"], ["B"])
+    with pytest.raises(IncompleteRunError, match="1 of 2 plates.*B"):
+        cfg.verify_outputs({"samples_to_process": ["A", "B"]}, str(dest))
+
+
+def test_complete_run_passes_verification(cfg, tmp_path):
+    dest = _dest_with(tmp_path, ["A", "B"], [])
+    cfg.verify_outputs({"samples_to_process": ["A", "B"]}, str(dest))
+
+
+@pytest.mark.parametrize("mode", ["ashleys_pipeline_only", "breakpointR_only", "whatshap_only"])
+def test_modes_without_final_results_are_not_verified(cfg, tmp_path, mode):
+    dest = _dest_with(tmp_path, [], ["A"])
+    cfg.verify_outputs({"samples_to_process": ["A"], mode: True}, str(dest))
+
+
+@pytest.fixture
+def fake_snakemake(monkeypatch):
+    """Stand-in for the Snakemake API: the workflow 'succeeds' and produces nothing."""
+    from unittest.mock import MagicMock
+
+    names = [
+        "snakemake", "snakemake.api", "snakemake.settings", "snakemake.settings.types",
+        "snakemake.settings.enums", "snakemake_executor_plugin_slurm", "immutables",
+    ]
+    for name in names:
+        monkeypatch.setitem(sys.modules, name, MagicMock())
+    return sys.modules["snakemake.api"]
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_execute_pipeline_fails_when_snakemake_succeeds_without_results(
+    cfg, tmp_path, fake_snakemake, dry_run
+):
+    profile = cfg.profile_path
+    profile.parent.mkdir(parents=True)
+    profile.write_text("executor: slurm\n")
+    cfg.max_concurrent_runs = 0
+    dest = _dest_with(tmp_path, [], ["A"])
+    run = lambda: cfg.execute_pipeline(
+        data_location=str(dest), dry_run=dry_run, run_overrides={"samples_to_process": ["A"]}
+    )
+    if dry_run:
+        assert run() is True
+    else:
+        with pytest.raises(IncompleteRunError):
+            run()

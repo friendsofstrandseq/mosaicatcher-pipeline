@@ -137,6 +137,7 @@ python watcher.py mark 2026-05-29_AV233002 --status skipped --note "no Strand-se
 4. Strand-seq filter (see above). If no plate is left, the run is `skipped`.
 5. The FASTQs of the kept plates (AVITI and Illumina) are symlinked into `{dest-base}/{run_id}/{plate}/fastq/`.
 6. Launches the pipeline via the Snakemake Python API, once per reference (human / mouse plates), which blocks until the SLURM jobs finish. Runs are processed one at a time (or `--parallel-runs` at a time); failed runs are retried up to 3 times. A reference group whose plates all have their `final_results` is skipped, so a restart never relaunches a finished group (and never sends its e-mail twice).
+7. A launch counts as successful only if every requested plate has its `plots/final_results/{plate}.txt`. Snakemake can end successfully although restarted jobs were never resubmitted ([#172](https://github.com/friendsofstrandseq/mosaicatcher-pipeline/issues/172)): the run is then `failed` and retried like any failure, and the pipeline's e-mail reports `ERROR` ("Incomplete run") instead of `SUCCESS`. Not checked with `ashleys_pipeline_only`, `breakpointR_only` or `whatshap_only`.
 
 ## Rerun triggers
 
