@@ -154,3 +154,25 @@ def test_every_inline_colour_has_a_dark_counterpart():
         if hexa in ("#dc2626", "#b91c1c") and prop == "background":
             continue  # error banner, red stage cell: same in both themes
         assert "{}:{}".format(prop, hexa) in handled, "no dark rule for {}:{}".format(prop, hexa)
+
+
+# ------------------------------------------------------------- narrow screens
+def test_sample_name_has_its_own_line_above_the_bar():
+    """On a phone, a long plate name beside the bar leaves neither of them any room."""
+    name = "OrlenaRPE1photoconvShortTermCentromerep1"
+    html = eh._sample_rows([(name, 26, 96)])
+    name_row = next(r for r in html.split("</tr>") if name in r)
+    assert 'colspan="3"' in name_row and 'height="10"' not in name_row
+    bar_cell = html.split(name, 1)[1]
+    assert '<td valign="middle" width="100%"' in bar_cell
+    assert "26 / 96" in bar_cell and "27%" in bar_cell
+
+
+def test_flag_stays_with_the_sample_name():
+    html = eh._sample_rows([("TooFewp1", 3, 96)])
+    name_row = next(r for r in html.split("</tr>") if "TooFewp1" in r)
+    assert "too few cells" in name_row
+
+
+def test_long_stage_label_may_break_on_narrow_screens():
+    assert "segmen&shy;tation" in eh._stages()
