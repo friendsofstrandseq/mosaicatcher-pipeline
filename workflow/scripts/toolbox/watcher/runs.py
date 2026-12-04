@@ -189,6 +189,20 @@ def years_to_scan(since_year: int, current_year: int) -> list[int]:
 # ---------------------------------------------------------------------------
 # Plates
 # ---------------------------------------------------------------------------
+def missing_final_results(dest: Path, plates: list[str] | None = None) -> list[str]:
+    """Plates of a destination run folder without plots/final_results/{plate}.txt.
+
+    ``plates`` are the requested ones; without them every sub-folder holding
+    sequencing input (bam/ or fastq/) is expected to have its target.
+    """
+    dest = Path(dest)
+    if not plates:
+        plates = sorted(
+            d.name for d in dest.iterdir() if (d / "bam").is_dir() or (d / "fastq").is_dir()
+        )
+    return [p for p in plates if not (dest / p / "plots" / "final_results" / f"{p}.txt").exists()]
+
+
 @dataclass
 class PlateStats:
     n_libs: int = 0

@@ -40,6 +40,23 @@ def build_subject(status, version, data_location, n_samples, reference):
     )
 
 
+def missing_outputs(targets):
+    """Expected final outputs of the workflow that do not exist."""
+    return [str(t) for t in targets if not os.path.exists(str(t))]
+
+
+def incomplete_note(missing, data_location):
+    """Explains why a run that Snakemake reported as successful is not (issue #172)."""
+    base = str(data_location).rstrip("/") + "/"
+    plates = sorted({p[len(base):].split("/")[0] for p in missing if p.startswith(base)})
+    return (
+        "Incomplete run: Snakemake reported success but {} expected output{} missing "
+        "(plates: {}). Run the pipeline again to finish them.".format(
+            len(missing), " is" if len(missing) == 1 else "s are", ", ".join(plates) or "unknown"
+        )
+    )
+
+
 # ----------------------------------------------------------- log parsing
 def _clean_log_path(value):
     return re.sub(r"\s*\(check log file\(s\) for error details\)\s*$", "", value).strip()
@@ -192,6 +209,7 @@ def build_body(
     end=None,
     host=None,
     executor=None,
+    note=None,
 ):
     """Plain-text body. ``samples_info`` maps sample -> {"selected", "total"}."""
     samples_info = samples_info or {}
@@ -202,6 +220,8 @@ def build_body(
         executor = f"slurm job {os.environ['SLURM_JOB_ID']}" if os.environ.get("SLURM_JOB_ID") else "local"
 
     out = [f"MosaiCatcher v{config.get('version', 'unknown')} - {status}", ""]
+    if note:
+        out += [note, ""]
     out.append(_kv("Run", run_name(data_location)))
     out.append(_kv("Status", status))
     out.append(_kv("Version", config.get("version", "unknown")))
@@ -290,6 +310,7 @@ def make_log_useful(
     now=None,
     hostname=None,
     executor=None,
+    note=None,
 ):
     """Write the e-mail body next to the Snakemake log and return its path.
 
@@ -321,6 +342,7 @@ def make_log_useful(
         end=now or datetime.datetime.now(),
         host=hostname,
         executor=executor,
+        note=note,
     )
     with open(log_path_new, "w") as f:
         f.write(body)

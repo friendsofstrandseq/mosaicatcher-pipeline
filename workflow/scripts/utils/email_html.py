@@ -353,7 +353,7 @@ def _footer(text):
     )
 
 
-def build_html(status, config, samples_info, container=None, log_text="", start=None, end=None, host=None, run_part=None, snakemake_log=None):
+def build_html(status, config, samples_info, container=None, log_text="", start=None, end=None, host=None, run_part=None, snakemake_log=None, note=None):
     """HTML body. ``samples_info`` maps sample -> {"selected", "total"}; ``run_part`` is e.g. ``(1, 2)``."""
     ok = status == "SUCCESS"
     data_location = str(config.get("data_location", ""))
@@ -377,6 +377,8 @@ def build_html(status, config, samples_info, container=None, log_text="", start=
         tiles.append((len(parsed["failed"]), "failed jobs", "bad", "&#10007;"))
     tiles.append((duration or "N/A", "duration" if ok else "before stop", "n", "&#9684;"))
     rows += _tiles(tiles)
+    if note:
+        rows += _info_bar(escape(note))
     if run_part:
         rows += _info_bar("<b>Part {} of {}.</b> The other assembly of this run is processed separately and reported in its own email.".format(*run_part))
 
@@ -397,7 +399,8 @@ def build_html(status, config, samples_info, container=None, log_text="", start=
         what = '<div style="font-size:13px;color:#6b7280;margin:8px 0 0;">Failed in rule <span style="font-family:{};color:#111827;word-break:break-all;">{}</span></div>'.format(
             MONO, escape(failed[0]["rule"])
         ) if failed else ""
-        rows += _section("&#8674;", "Pipeline", _stages(stage) + what, first=True, pad_top=16)
+        if failed or not note:  # an incomplete run (note) names no failing stage
+            rows += _section("&#8674;", "Pipeline", _stages(stage) + what, first=True, pad_top=16)
         if failed:
             rows += _section("&#10007;", "Who failed", _failed_table(failed, samples))
             first_log = next((p for j in failed for p in j["logs"]), None)

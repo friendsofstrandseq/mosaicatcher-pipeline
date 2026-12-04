@@ -380,3 +380,85 @@ def test_email_counts_cells_not_fastq_files(tmp_path):
     assert "P1: 16/96 cells selected" in sent["text"]
     assert ">16 / 96<" in sent["html"]
     assert "192" not in sent["html"]
+
+
+# ------------------------------------- success without the expected outputs (#172)
+def _onsuccess(tmp_path, targets, config=None, log_text=SNK_LOG):
+    """Run the real onsuccess_fct/notify_by_mail; return what would be sent."""
+    email_html = _load("email_html")
+    log = tmp_path / "2026-12-04T080000.000000.snakemake.log"
+    log.write_text(log_text)
+    defaults = tmp_path / "config.yaml"
+    defaults.write_text("{}\n")
+    sent = {}
+    email_html.send_email = lambda subject, sender, to, cc, text, html: sent.update(
+        subject=subject, text=text, html=html, cc=cc
+    )
+    source = (REPO / "workflow" / "rules" / "common.smk").read_text()
+    namespace = {
+        "yaml": yaml,
+        "datetime": datetime,
+        "subprocess": None,
+        "make_log_useful": mail,
+        "email_html": email_html,
+        "configfile_location": str(defaults),
+        "config": {
+            **CONFIG,
+            "data_location": str(tmp_path),
+            "email": "someone@example.org",
+            "email_team": "team@example.org",
+            "ashleys_pipeline": True,
+            "ashleys_pipeline_only": False,
+            **(config or {}),
+        },
+        "docker_container": "docker://ghcr.io/o/i:hg38-v2.5.5",
+        "samples": ["P1", "P2"],
+        "dict_cells_nb_per_sample": {"P1": 96, "P2": 96},
+        "allbams_per_sample": {"P1": [], "P2": []},
+        "get_final_output": lambda: [str(t) for t in targets],
+    }
+    start = source.index("def notify_by_mail(")
+    exec(source[start : source.index("def get_scnova_final_output(")], namespace)
+    namespace["onsuccess_fct"](str(log))
+    return sent
+
+
+def _target(tmp_path, plate, exists):
+    path = tmp_path / plate / "plots" / "final_results" / (plate + ".txt")
+    if exists:
+        path.parent.mkdir(parents=True)
+        path.write_text("")
+    return path
+
+
+def test_success_with_every_output_is_announced_as_success(tmp_path):
+    sent = _onsuccess(tmp_path, [_target(tmp_path, "P1", True), _target(tmp_path, "P2", True)])
+    assert "SUCCESS" in sent["subject"]
+    assert sent["cc"] == ["team@example.org"]
+
+
+def test_success_with_missing_outputs_is_reported_as_error_to_me_only(tmp_path):
+    sent = _onsuccess(tmp_path, [_target(tmp_path, "P1", True), _target(tmp_path, "P2", False)])
+    assert "ERROR" in sent["subject"]
+    assert sent["cc"] == []
+    for body in (sent["text"], sent["html"]):
+        assert "Incomplete run" in body
+        assert "P2" in body
+        assert "1 expected output" in body
+
+
+def test_ashleys_only_run_does_not_expect_final_results(tmp_path):
+    sent = _onsuccess(
+        tmp_path, [_target(tmp_path, "P1", False)], config={"ashleys_pipeline_only": True}
+    )
+    assert "SUCCESS" in sent["subject"]
+
+
+def test_incomplete_run_without_failed_job_does_not_blame_a_stage(tmp_path):
+    sent = _onsuccess(
+        tmp_path,
+        [_target(tmp_path, "P1", False)],
+        log_text="host: login1\n1430 of 1956 steps (73%) done\n",
+    )
+    assert "No failed job found" in sent["html"]
+    assert "Alignment" not in sent["html"] and "segmen&shy;tation" not in sent["html"]

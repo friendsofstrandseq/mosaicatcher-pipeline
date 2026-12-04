@@ -1028,7 +1028,7 @@ def get_call_SNVs_bcftools_inputs(wildcards):
     return inputs
 
 
-def notify_by_mail(status, log):
+def notify_by_mail(status, log, note=None):
     """Build the notification (subject + plain-text body) and send it with `mail`."""
     import shlex
 
@@ -1043,6 +1043,7 @@ def notify_by_mail(status, log):
         config,
         samples_info=samples_info,
         defaults=defaults,
+        note=note,
         **{"container": docker_container},
     )
     subject = make_log_useful.build_subject(
@@ -1078,6 +1079,7 @@ def notify_by_mail(status, log):
         end=datetime.datetime.now(),
         run_part=run_part,
         snakemake_log=str(log_file),
+        note=note,
     )
     try:
         email_html.send_email(subject, to[0], to, cc, text_body, html_body)
@@ -1100,7 +1102,22 @@ def notify_by_mail(status, log):
 
 
 def onsuccess_fct(log):
-    notify_by_mail("SUCCESS", log)
+    # Snakemake can end successfully although restarted jobs were never
+    # resubmitted (issue #172): look at the targets before announcing success.
+    ashleys_only = config.get("ashleys_pipeline") and config.get(
+        "ashleys_pipeline_only"
+    )
+    missing = (
+        [] if ashleys_only else make_log_useful.missing_outputs(get_final_output())
+    )
+    if missing:
+        notify_by_mail(
+            "ERROR",
+            log,
+            note=make_log_useful.incomplete_note(missing, config["data_location"]),
+        )
+    else:
+        notify_by_mail("SUCCESS", log)
 
 
 def onerror_fct(log):
