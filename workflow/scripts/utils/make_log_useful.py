@@ -136,6 +136,23 @@ def count_cells(data_location, sample):
     return selected, len(rows)
 
 
+def cell_counts(data_location, samples, selected_by_sample, cells_by_sample):
+    """{sample: {"selected", "total"}} shown by the notification e-mail.
+
+    ``cell_selection/labels.tsv`` wins: the cell QC writes it after the workflow
+    has been parsed. Without it, fall back to the parse-time lists, where a
+    paired-end cell appears once per FASTQ file.
+    """
+    info = {}
+    for sample in samples:
+        selected, total = count_cells(data_location, sample) or (
+            selected_by_sample.get(sample),
+            len(set(cells_by_sample.get(sample, []))),
+        )
+        info[sample] = {"selected": selected, "total": total}
+    return info
+
+
 def _reference_chromosomes(config):
     try:
         return config["references_data"][config["reference"]]["chromosomes"]

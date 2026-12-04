@@ -322,3 +322,61 @@ def test_banner_ascii_fallback_has_no_unicode():
     text = banner.render_banner(CONFIG, unicode_ok=False)
     assert text.isascii()
     assert "[ ] scNOVA" in text
+
+
+# ------------------------------------------------------------ cells per plate
+def _notify_by_mail(namespace):
+    """The real notify_by_mail of common.smk, run with the given workflow globals."""
+    source = (REPO / "workflow" / "rules" / "common.smk").read_text()
+    start = source.index("def notify_by_mail(")
+    exec(source[start : source.index("def onsuccess_fct(")], namespace)
+    return namespace["notify_by_mail"]
+
+
+def test_email_counts_cells_not_fastq_files(tmp_path):
+    """Paired-end plate, fresh run: two FASTQ rows per cell, QC done after parsing."""
+    email_html = _load("email_html")
+    cells = ["P1PE{:05d}".format(i) for i in range(96)]
+    labels = tmp_path / "P1" / "cell_selection" / "labels.tsv"
+    labels.parent.mkdir(parents=True)
+    labels.write_text(
+        "cell\tprobability\tprediction\n"
+        + "".join(
+            "{}.sort.mdup.bam\t0.5\t{}\n".format(c, int(i < 16))
+            for i, c in enumerate(cells)
+        )
+    )
+    log = tmp_path / "2026-12-03T202313.000000.snakemake.log"
+    log.write_text(SNK_LOG)
+    defaults = tmp_path / "config.yaml"
+    defaults.write_text("{}\n")
+
+    sent = {}
+    email_html.send_email = lambda subject, sender, to, cc, text, html: sent.update(
+        text=text, html=html
+    )
+    notify = _notify_by_mail(
+        {
+            "yaml": yaml,
+            "datetime": datetime,
+            "subprocess": None,  # the plain `mail` fallback must not be reached
+            "make_log_useful": mail,
+            "email_html": email_html,
+            "configfile_location": str(defaults),
+            "config": {
+                **CONFIG,
+                "data_location": str(tmp_path),
+                "email": "someone@example.org",
+            },
+            "docker_container": "docker://ghcr.io/o/i:hg38-v2.5.4",
+            "samples": ["P1"],
+            # what common.smk holds after parsing: everything selected, one entry per FASTQ
+            "dict_cells_nb_per_sample": {"P1": 96},
+            "allbams_per_sample": {"P1": cells * 2},
+        }
+    )
+    notify("SUCCESS", str(log))
+
+    assert "P1: 16/96 cells selected" in sent["text"]
+    assert ">16 / 96<" in sent["html"]
+    assert "192" not in sent["html"]
