@@ -1034,13 +1034,9 @@ def notify_by_mail(status, log):
 
     with open(configfile_location, "r") as f:
         defaults = yaml.safe_load(f)
-    samples_info = {
-        sample: {
-            "selected": dict_cells_nb_per_sample.get(sample),
-            "total": len(allbams_per_sample.get(sample, [])),
-        }
-        for sample in samples
-    }
+    samples_info = make_log_useful.cell_counts(
+        config["data_location"], samples, dict_cells_nb_per_sample, allbams_per_sample
+    )
     log_path_new = make_log_useful.make_log_useful(
         log,
         status,

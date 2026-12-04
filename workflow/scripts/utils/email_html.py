@@ -35,7 +35,7 @@ GROUP_API = "https://apis.embl.de/pgs/json/group/{}"
 STAGES = [
     ("&#8649;", "Alignment", ("bwa", "fastq", "samtools", "mark_dup", "genecore", "symlink", "ashleys_features", "merge_bam")),
     ("&#9678;", "Cell QC", ("ashleys", "predict", "labels", "positive_negative", "plate")),
-    ("&#9637;", "Counts &amp;<br>segmentation", ("count", "segment", "normalis", "gc_", "vst", "bin", "ploidy", "exclude")),
+    ("&#9637;", "Counts &amp;<br>segmen&shy;tation", ("count", "segment", "normalis", "gc_", "vst", "bin", "ploidy", "exclude")),
     ("&#9680;", "Haplotypes", ("strandphaser", "whatshap", "haplotag", "phase", "vcf", "snv")),
     ("&#8644;", "SV calls", ("mosaiclassifier", "classif", "sv_", "plots", "final", "arbigent", "scnova", "breakpointr")),
 ]
@@ -251,25 +251,28 @@ def _bar_tone(pct, kept):
 
 
 def _sample_rows(rows):
-    """rows: [(sample, kept, total)]; one colour unless the sample is unusual."""
+    """rows: [(sample, kept, total)]; one colour unless the sample is unusual.
+
+    Plate names are long: each sits on its own line, so the bar keeps its room on a phone.
+    """
     out = ""
     for name, kept, total in rows:
         if kept is None or not total:
             out += (
-                '<tr><td valign="middle" style="padding:6px 12px 6px 0;font-size:14px;color:#1f2937;word-break:break-all;">{}</td>'
-                '<td colspan="3" valign="middle" align="right" style="padding:6px 0;font-size:13px;color:#9ca3af;">cells N/A</td></tr>'.format(escape(name))
+                '<tr><td colspan="2" valign="middle" style="padding:6px 12px 6px 0;font-size:14px;color:#1f2937;word-break:break-all;">{}</td>'
+                '<td valign="middle" align="right" style="padding:6px 0;font-size:13px;white-space:nowrap;color:#9ca3af;">cells N/A</td></tr>'.format(escape(name))
             )
             continue
         pct = int(round(100.0 * kept / total))
         bar, pbg, pfg, flag = _bar_tone(pct, kept)
-        flag_html = ' <span style="font-size:12px;color:{};font-weight:600;">&#9888; {}</span>'.format(pfg, flag) if flag else ""
+        flag_html = ' <span style="font-size:12px;color:{};font-weight:600;white-space:nowrap;">&#9888; {}</span>'.format(pfg, flag) if flag else ""
         out += (
-            '<tr><td valign="middle" style="padding:6px 12px 6px 0;font-size:14px;line-height:1.3;color:#1f2937;word-break:break-all;">{n}{f}</td>'
-            '<td valign="middle" width="30%" style="padding:6px 0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;"><tr>'
+            '<tr><td colspan="3" style="padding:8px 0 2px;font-size:14px;line-height:1.3;color:#1f2937;word-break:break-all;">{n}{f}</td></tr>'
+            '<tr><td valign="middle" width="100%" style="padding:0 0 6px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;"><tr>'
             '<td width="{p}%" height="10" style="background:{b};font-size:1px;line-height:10px;border-radius:5px 0 0 5px;">&nbsp;</td>'
             '<td width="{r}%" height="10" style="background:#e5e7eb;font-size:1px;line-height:10px;border-radius:0 5px 5px 0;">&nbsp;</td></tr></table></td>'
-            '<td valign="middle" align="right" width="70" style="padding:6px 0 6px 14px;font-size:14px;white-space:nowrap;color:#4b5563;">{k} / {t}</td>'
-            '<td valign="middle" align="right" width="64" style="padding:6px 0 6px 12px;"><span style="display:inline-block;min-width:44px;padding:2px 8px;border-radius:999px;'
+            '<td valign="middle" align="right" style="padding:0 0 6px 14px;font-size:14px;white-space:nowrap;color:#4b5563;">{k} / {t}</td>'
+            '<td valign="middle" align="right" width="64" style="padding:0 0 6px 12px;"><span style="display:inline-block;min-width:44px;padding:2px 8px;border-radius:999px;'
             'background:{pb};color:{pf};font-size:13px;font-weight:700;text-align:center;">{p}%</span></td></tr>'.format(
                 n=escape(name), f=flag_html, p=max(pct, 1), r=max(100 - pct, 1), b=bar, k=kept, t=total, pb=pbg, pf=pfg
             )
