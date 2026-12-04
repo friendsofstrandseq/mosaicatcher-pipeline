@@ -55,10 +55,11 @@ def _format_age(seconds: float) -> str:
 
 def _send_mail(recipient: str, subject: str, body: str) -> None:
     """Send via the system `mail` command. Raises on non-zero exit."""
+    # Bytes, not `text=True`: cron runs this with the system python3 (3.6 on the
+    # cluster), and its C locale would not encode non-ASCII text either.
     subprocess.run(
         ["mail", "-s", subject, recipient],
-        input=body,
-        text=True,
+        input=body.encode("utf-8"),
         check=True,
     )
 
