@@ -1,4 +1,4 @@
-"""PipelineConfig dataclass for the AVITI run watcher.
+"""PipelineConfig dataclass for the sequencing run watcher (AVITI + Illumina).
 
 Loads execution settings from a Snakemake v9 profile YAML so the profile
 remains the single source of truth. Only watcher-specific settings and
@@ -9,12 +9,15 @@ import fcntl
 import os
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+import json
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from datetime import datetime
 import logging
 
 import yaml
+
+from runs import DEFAULT_MOUSE_PLATE_PATTERN, DEFAULT_MOUSE_REFERENCE, classify_run
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +31,12 @@ SAFE_LOCAL_CORES = 16
 SAFE_MAX_JOBS_PER_TIMESPAN = "100/1s"
 SAFE_MAX_STATUS_CHECKS_PER_SECOND = 0.1
 SAFE_INIT_SECONDS_BEFORE_STATUS_CHECKS = 60
+# What makes Snakemake rerun a job that already has its output. Snakemake's own default
+# also reruns on changed code, parameters and software environment, so moving the
+# watcher to a new pipeline version (or restarting it) would recompute finished work.
+# The watcher only reruns a job when its inputs are newer or changed.
+SAFE_RERUN_TRIGGERS = ("mtime", "input")
+RERUN_TRIGGERS = ("mtime", "params", "input", "software-env", "code")
 
 
 @contextmanager
@@ -81,6 +90,23 @@ def _expand_user_vars(value):
     return value
 
 
+def _current_year() -> int:
+    return datetime.now().year
+
+
+def rerun_trigger_names(profile: dict) -> list:
+    """Names of the rerun triggers: `rerun-triggers` of the profile, else SAFE_RERUN_TRIGGERS."""
+    raw = profile.get("rerun-triggers", SAFE_RERUN_TRIGGERS)
+    names = [raw] if isinstance(raw, str) else list(raw)
+    names = [str(n).strip().lower().replace("_", "-") for n in names]
+    unknown = [n for n in names if n not in RERUN_TRIGGERS]
+    if unknown or not names:
+        raise ValueError(
+            "rerun-triggers: unknown or empty (%s); choose among %s" % (", ".join(unknown) or "empty", ", ".join(RERUN_TRIGGERS))
+        )
+    return names
+
+
 def _load_profile(profile_path: Path) -> dict:
     """Load and return a Snakemake profile YAML."""
     with open(profile_path) as f:
@@ -100,8 +126,15 @@ class PipelineConfig:
     watch_dir: Path = Path("/g/korbel/STOCKS/Data/Assay/sequencing")
     dest_base: Path = Path("/g/korbel/STOCKS_WF/mosaicatcher-pipeline")
     poll_interval: int = 300  # seconds between scans
-    year: int = field(default_factory=lambda: datetime.now().year)
-    run_pattern: str = r"^\d{4}-\d{2}-\d{2}_AV\d+_.+$"
+    # First year folder to scan. Every year from since_year to the current year is
+    # scanned, and the current year is re-read on every scan (no restart in January).
+    since_year: int = 2025
+    # Plates with fewer libraries are not Strand-seq plates (bulk, test libraries).
+    min_libs_per_plate: int = 16
+    # Plates whose name matches this pattern are run with mouse_reference, the
+    # others with config_overrides["reference"]. Empty pattern: no mouse plates.
+    mouse_plate_pattern: str = DEFAULT_MOUSE_PLATE_PATTERN
+    mouse_reference: str = DEFAULT_MOUSE_REFERENCE
 
     # --- Pipeline settings ---
     pipeline_dir: Path = Path(
@@ -121,6 +154,20 @@ class PipelineConfig:
     def profile_path(self) -> Path:
         return self.pipeline_dir / self.profile
 
+    def years_to_scan(self) -> list[int]:
+        return list(range(self.since_year, _current_year() + 1))
+
+    def classify(self, info):
+        """Strand-seq plates of a run and the reference of each (runs.RunPlan)."""
+        return classify_run(
+            info,
+            min_libs=self.min_libs_per_plate,
+            default_reference=self.config_overrides.get("reference", "hg38"),
+            mouse_reference=self.mouse_reference,
+            mouse_pattern=self.mouse_plate_pattern or None,
+        )
+
+
     # Pipeline config overrides (merged on top of profile's config section).
     # Booleans must be real bool values: the pipeline uses `is True` / `is False`
     # identity checks (see workflow/Snakefile and common.smk), which the strings
@@ -138,6 +185,10 @@ class PipelineConfig:
             "bypass_ashleys": False,
             "breakpointR": False,
             "email": "thomas.weber@embl.de",
+            # SUCCESS e-mails also reach the team list and the plate owner (first name in
+            # the EMBL group 321); failures go to `email` only. Needs pipeline >= 2.5.2.
+            "email_team": "korbeltechs@embl.de",
+            "email_owner_lookup": True,
         }
     )
 
@@ -151,17 +202,66 @@ class PipelineConfig:
     # login node; 0 disables the limit.
     max_concurrent_runs: int = 2
     run_slots_dir: Path = Path.home() / ".mosaicatcher-watcher" / "run_slots"
+    # Runs the watcher processes at the same time. 1: one run after the other, in
+    # this process. N > 1: N runs in parallel, each Snakemake controller in its own
+    # subprocess (Snakemake keeps global state, so two cannot share a process).
+    # Raise max_concurrent_runs to at least N, or the extra runs wait for a slot.
+    parallel_runs: int = 1
+
+    def to_json(self) -> str:
+        """Serialise the settings, for a subprocess that executes one pipeline group."""
+        return json.dumps(asdict(self), default=str)
+
+    @classmethod
+    def from_json(cls, text: str) -> "PipelineConfig":
+        data = json.loads(text)
+        for key in ("watch_dir", "dest_base", "pipeline_dir", "state_db", "run_slots_dir"):
+            if key in data:
+                data[key] = Path(data[key])
+        return cls(**data)
 
     def fetch_overrides(self, run_id: str) -> dict:
         """Override in subclass to connect to LIMS/API for per-run config."""
         return {}
 
+    @staticmethod
+    def split_structured_config(config: dict, data_location: str) -> tuple[dict, list[Path]]:
+        """Move list/dict config values into a YAML configfile.
+
+        Snakemake copies --config values into the sbatch --wrap command of every
+        SLURM job. A list such as samples_to_process=['A', 'B'] contains quotes
+        and a space, and breaks the quoting ("sbatch: error: Script arguments not
+        permitted with --wrap option"). Configfiles are passed by path instead.
+        Values passed via --config win over configfiles, so the structured keys
+        are dropped from the returned dict and the file holds their final value.
+        """
+        structured = {k: v for k, v in config.items() if isinstance(v, (list, tuple, dict))}
+        if not structured:
+            return config, []
+        scalars = {k: v for k, v in config.items() if k not in structured}
+        cfg_dir = Path(data_location) / "config"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        ref = config.get("reference", "default")
+        path = cfg_dir / f"watcher_overrides_{ref}.yaml"
+        with open(path, "w") as f:
+            yaml.safe_dump(
+                {k: list(v) if isinstance(v, tuple) else v for k, v in structured.items()},
+                f,
+                default_flow_style=False,
+            )
+        return scalars, [path]
+
     def execute_pipeline(
-        self, data_location: str, dry_run: bool = False, nolock: bool = False
+        self,
+        data_location: str,
+        dry_run: bool = False,
+        nolock: bool = False,
+        run_overrides: dict | None = None,
     ) -> bool:
         """Run pipeline via Snakemake v9 Python API.
 
-        All execution settings are read from the profile YAML.
+        All execution settings are read from the profile YAML. Config is merged
+        as: profile config < config_overrides < run_overrides < fetch_overrides.
         Returns True on success.
         """
         import immutables
@@ -180,6 +280,7 @@ class PipelineConfig:
             StorageSettings,
         )
         from snakemake.settings.types import MaxJobsPerTimespan
+        from snakemake.settings.enums import RerunTrigger
         from snakemake_executor_plugin_slurm import (
             ExecutorSettings as SlurmExecutorSettings,
         )
@@ -208,8 +309,10 @@ class PipelineConfig:
         run_id = Path(data_location).name
         config = dict(prof.get("config", {}))
         config.update(self.config_overrides)
+        config.update(run_overrides or {})
         config["data_location"] = data_location
         config.update(self.fetch_overrides(run_id))
+        config, extra_configfiles = self.split_structured_config(config, data_location)
 
         # --- Resources ---
         default_resources_list = prof.get("default-resources", [])
@@ -254,7 +357,7 @@ class PipelineConfig:
                     overwrite_resources=overwrite_resources,
                 ),
                 config_settings=ConfigSettings(
-                    configfiles=[self.pipeline_dir / self.configfile],
+                    configfiles=[self.pipeline_dir / self.configfile, *extra_configfiles],
                     config=config,
                 ),
                 deployment_settings=DeploymentSettings(
@@ -282,6 +385,7 @@ class PipelineConfig:
                 dag_settings=DAGSettings(
                     targets=frozenset({"all"}),
                     force_incomplete=prof.get("rerun-incomplete", True),
+                    rerun_triggers=frozenset(RerunTrigger[n.upper().replace("-", "_")] for n in rerun_trigger_names(prof)),
                 )
             )
 
