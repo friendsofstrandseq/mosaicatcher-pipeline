@@ -33,6 +33,18 @@ import uuid
 import yaml
 
 SCHEMA_VERSION = "0.1.0"
+# SLURM job states after which no process of the job is left.
+SLURM_ENDED_STATES = (
+    "BOOT_FAIL",
+    "CANCELLED",
+    "COMPLETED",
+    "DEADLINE",
+    "FAILED",
+    "NODE_FAIL",
+    "OUT_OF_MEMORY",
+    "PREEMPTED",
+    "TIMEOUT",
+)
 PROVENANCE_DIR = os.path.join("config", "provenance")
 INVOCATIONS = "invocations.jsonl"
 MANIFEST = "manifest.json"
@@ -485,13 +497,12 @@ def clear_running(sample_dir, invocation_id):
 def recover_interrupted(sample_dir, current_id):
     """Invocations whose process died without onsuccess/onerror (SIGKILL, node
     failure, out of memory): their .running file becomes an 'interrupted' line.
-    A file of a process still alive on this host is left alone."""
+    Only with proof that the process is gone (_is_dead), else the file stays."""
     d = os.path.join(provenance_dir(sample_dir), RUNNING_DIR)
     try:
         names = os.listdir(d)
     except OSError:
         return 0
-    host = socket.getfqdn()
     n = 0
     for name in names:
         if not name.endswith(".json") or name[:-5] == current_id:
@@ -502,8 +513,7 @@ def recover_interrupted(sample_dir, current_id):
                 rec = json.load(f)
         except (OSError, ValueError):
             continue
-        pid = rec.get("pid")
-        if rec.get("host") == host and pid and pid != os.getpid() and _alive(pid):
+        if not _is_dead(rec):
             continue
         rec["status"] = "interrupted"
         rec["end"] = None
@@ -512,6 +522,37 @@ def recover_interrupted(sample_dir, current_id):
         os.remove(path)
         n += 1
     return n
+
+
+def _is_dead(rec):
+    """True only with positive evidence that the process of a .running record is
+    gone: on this host its pid, on another host the end of its SLURM job."""
+    agent = rec.get("agent") or {}
+    host, pid = agent.get("host"), agent.get("pid")
+    if not host or not pid:
+        return False
+    if host == socket.getfqdn():
+        # Our own pid: an earlier invocation of this process (watcher).
+        return pid == os.getpid() or not _alive(pid)
+    return _slurm_job_ended(rec.get("slurm_job_id"), host)
+
+
+def _slurm_job_ended(job_id, host):
+    """True if sacct reports that the job, run on this one node, has ended."""
+    if not job_id:
+        return False
+    out = run(
+        ["sacct", "-j", str(job_id), "-X", "--noheader", "--parsable2"]
+        + ["--format=State,NodeList"]
+    )
+    rows = [line.split("|") for line in (out or "").splitlines()]
+    return bool(rows) and all(
+        len(row) == 2
+        # "CANCELLED by <uid>"
+        and row[0].split(" ")[0] in SLURM_ENDED_STATES
+        and row[1] in (host, host.split(".")[0])
+        for row in rows
+    )
 
 
 def _alive(pid):

@@ -23,7 +23,7 @@ Disable with `--config provenance=False`.
 |---|---|
 | run that executes jobs | `.running/<id>.json` at `onstart`, then one line in `invocations.jsonl` at `onsuccess` / `onerror` |
 | "Nothing to be done" | one line, `status: nothing_to_be_done` (no handler runs: a log handler catches the message) |
-| process killed (SIGKILL, node failure, out of memory) | the next invocation turns the left `.running/<id>.json` into a line with `status: interrupted`, `end: null`, `recovered_by` |
+| process killed (SIGKILL, node failure, out of memory) | the next invocation that can prove the process is gone turns the left `.running/<id>.json` into a line with `status: interrupted`, `end: null`, `recovered_by`. Proof: on the same host, no process with its pid; on another host, `sacct` reports the end of the SLURM job that ran it on that node. Without proof (e.g. a controller on another login node) the file stays |
 | dry-run, `--lint`, `list_commands`, SLURM job processes | nothing |
 | error before the first job (DAG, missing input, version stamp check) | nothing: no job ran on the folder |
 
