@@ -40,6 +40,7 @@ if config["multistep_normalisation"] is True and config["window"] == 200000:
             gc_min_reads=config["multistep_normalisation_options"]["min_reads_cell"],
         resources:
             mem_mb=get_mem_mb,
+            runtime=runtime_per_sample_light,
         conda:
             ms_norm_env
         script:
@@ -72,7 +73,8 @@ if config["multistep_normalisation"] is True and config["window"] == 200000:
             gc_n_subsample=config["multistep_normalisation_options"]["n_subsample"],
             seed=config["multistep_normalisation_options"].get("seed", 42),
         resources:
-            mem_mb=get_mem_mb,
+            mem_mb=get_mem_mb_2gb,
+            runtime=runtime_per_sample_light,
         conda:
             ms_norm_env
         script:
@@ -100,7 +102,8 @@ if config["multistep_normalisation"] is True and config["window"] == 200000:
             phi_max=1.0,
             phi_steps=50,
         resources:
-            mem_mb=get_mem_mb,
+            mem_mb=get_mem_mb_2gb,
+            runtime=runtime_per_sample_medium,
         conda:
             ms_norm_env
         script:
@@ -131,7 +134,8 @@ if config["multistep_normalisation"] is True and config["window"] == 200000:
         conda:
             "../envs/mc_base.yaml"
         resources:
-            mem_mb=get_mem_mb,
+            mem_mb=get_mem_mb_2gb,
+            runtime=runtime_per_sample_medium,
         script:
             "../scripts/utils/populated_counts_for_qc_plot.py"
 
@@ -152,6 +156,7 @@ if config["multistep_normalisation"] is True and config["window"] == 200000:
             "../envs/rtools.yaml"
         resources:
             mem_mb=get_mem_mb,
+            runtime=runtime_per_sample_medium,
         shell:
             """
             LC_CTYPE=C Rscript workflow/scripts/plotting/qc.R {input.counts} {input.info} {output} > {log} 2>&1

@@ -52,8 +52,8 @@ checkpoint mosaic_count:
     params:
         window=config["window"],
     resources:
-        mem_mb=get_mem_mb_heavy,
-        runtime=180,
+        mem_mb=mem_mosaic_count,
+        runtime=runtime_mosaic_count,
     shell:
         """
         mosaicatcher count \
@@ -79,7 +79,8 @@ rule populate_counts:
     conda:
         "../envs/mc_base.yaml"
     resources:
-        mem_mb=get_mem_mb,
+        mem_mb=mem_populate_counts,
+        runtime=runtime_per_sample_light,
     script:
         "../scripts/utils/populated_counts_for_qc_plot.py"
 
@@ -146,8 +147,9 @@ rule copy_labels:
 
 
 rule symlink_selected_bam:
-    # # group:
-    #     "symlink_operations"
+    # Two `ln -s` per cell: a SLURM job cost ~100 s elapsed + minutes of queue
+    # for this; on the controller host it takes milliseconds.
+    localrule: True
     input:
         bam="{folder}/{sample}/bam/{cell}.sort.mdup.bam",
         bai="{folder}/{sample}/bam/{cell}.sort.mdup.bam.bai",
@@ -160,6 +162,9 @@ rule symlink_selected_bam:
         "../envs/mc_base.yaml"
     container:
         None
+    resources:
+        # Peak 0.44 GB against the 500 MB profile default (2026 jobs) -> 1 GB ladder.
+        mem_mb=get_mem_mb,
     script:
         "../scripts/utils/symlink_selected_bam.py"
 
@@ -206,6 +211,7 @@ checkpoint filter_bad_cells_from_mosaic_count:
         "../envs/mc_base.yaml"
     resources:
         mem_mb=get_mem_mb,
+        runtime=runtime_per_sample_light,
     script:
         "../scripts/utils/filter_bad_cells.py"
 
@@ -291,6 +297,7 @@ if config["blacklist_regions"] is True:
             "../envs/rtools.yaml"
         resources:
             mem_mb=get_mem_mb,
+            runtime=runtime_per_sample_light,
         params:
             normalisation_type=config["hgsvc_based_normalized_counts"],
         shell:
@@ -325,12 +332,14 @@ rule sort_counts:
         "../envs/mc_base.yaml"
     resources:
         mem_mb=get_mem_mb,
+        runtime=runtime_per_sample_light,
     script:
         "../scripts/utils/sort_counts.py"
 
 
 rule extract_single_cell_counts:
-    localrule: True
+    # Runs in the SLURM job of segment_one_cell (one submission per cell): as a
+    # local rule, every cell re-read the whole sample count table on the login node.
     input:
         info="{folder}/{sample}/counts/{sample}.info",
         counts="{folder}/{sample}/counts/{sample}.txt.gz",
@@ -338,13 +347,13 @@ rule extract_single_cell_counts:
         "{folder}/{sample}/counts/counts-per-cell/{cell}.txt.percell.gz",
     log:
         "{folder}/log/counts/{sample}/counts-per-cell/{cell}.log",
-    # group:
-    # "single_cell_analysis"
+    group:
+        "segment_per_cell"
     conda:
         "../envs/mc_base.yaml"
     resources:
         mem_mb=get_mem_mb_single_cell_group,
-        runtime=lambda wc, attempt: 5 * attempt,
+        runtime=lambda wc, attempt: 15 * attempt,
     container:
         None
     shell:

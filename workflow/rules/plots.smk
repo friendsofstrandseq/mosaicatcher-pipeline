@@ -25,29 +25,9 @@ rule plot_mosaic_counts:
         "../envs/rtools.yaml"
     resources:
         mem_mb=get_mem_mb,
+        runtime=runtime_per_sample_light,
     script:
         "../scripts/plotting/qc.R"
-
-
-rule divide_pdf:
-    input:
-        "{folder}/{sample}/plots/counts/CountComplete.raw.pdf",
-    output:
-        report(
-            "{folder}/{sample}/plots/counts_raw/{cell}.{i}.pdf",
-            caption="../report/mosaic_counts.rst",
-            category="Mosaic counts cellwise",
-            subcategory="{sample}",
-            labels={"Cell": "{cell}", "Nb": "{i}", "Type": "raw"},
-        ),
-    log:
-        "{folder}/log/{sample}/plots/counts_raw/{cell}.{i}.log",
-    conda:
-        "../envs/mc_base.yaml"
-    resources:
-        mem_mb=get_mem_mb,
-    script:
-        "../scripts/plotting/dividing_pdf.py"
 
 
 rule final_results:
@@ -64,99 +44,6 @@ rule final_results:
         "touch {output}"
 
 
-rule plot_SV_consistency_barplot:
-    input:
-        sv_calls=(
-            "{folder}/{sample}/mosaiclassifier/sv_calls/{method}_filter{filter}.tsv"
-        ),
-    output:
-        barplot_bypos=report(
-            "{folder}/{sample}/plots/sv_consistency/{method}_filter{filter}.consistency-barplot-bypos.pdf",
-            category="SV Consistency",
-            subcategory="{sample}",
-            caption="../report/sv_consistency.rst",
-            labels={
-                "Barplot type": "By position",
-                "method": "{method}",
-                "filter": "{filter}",
-            },
-        ),
-        barplot_byaf=report(
-            "{folder}/{sample}/plots/sv_consistency/{method}_filter{filter}.consistency-barplot-byaf.pdf",
-            category="SV Consistency",
-            subcategory="{sample}",
-            caption="../report/sv_consistency.rst",
-            labels={
-                "Barplot type": "By AF",
-                "method": "{method}",
-                "filter": "{filter}",
-            },
-        ),
-    log:
-        "{folder}/log/plot_SV_consistency/{sample}/{method}_filter{filter}.log",
-    conda:
-        "../envs/rtools.yaml"
-    resources:
-        mem_mb=get_mem_mb,
-    script:
-        "../scripts/plotting/sv_consistency_barplot.snakemake.R"
-
-
-rule plot_clustering_position:
-    input:
-        sv_calls=(
-            "{folder}/{sample}/mosaiclassifier/sv_calls/{method}_filter{filter}.tsv"
-        ),
-    output:
-        pdf=report(
-            "{folder}/{sample}/plots/sv_clustering/{method}-filter{filter}-position.pdf",
-            category="SV Clustering",
-            subcategory="{sample}",
-            labels={
-                "method": "{method}",
-                "filter": "{filter}",
-                "Chr size scaled": "False",
-            },
-        ),
-        cluster_order_df="{folder}/{sample}/plots/sv_clustering/clustering_{method}-filter{filter}-position.tsv",
-    log:
-        "{folder}/log/plot_clustering/{sample}/{method}_filter{filter}.log",
-    conda:
-        "../envs/rtools.yaml"
-    resources:
-        mem_mb=get_mem_mb,
-    script:
-        "../scripts/plotting/plot-clustering.R"
-
-
-rule plot_clustering_chromosome:
-    input:
-        sv_calls=(
-            "{folder}/{sample}/mosaiclassifier/sv_calls/{method}_filter{filter}.tsv"
-        ),
-        binbed=ancient(select_binbed),
-        cluster_order_df="{folder}/{sample}/plots/sv_clustering/clustering_{method}-filter{filter}-position.tsv",
-    output:
-        pdf=report(
-            "{folder}/{sample}/plots/sv_clustering/{method}-filter{filter}-chromosome.pdf",
-            category="SV Clustering",
-            subcategory="{sample}",
-            labels={
-                "method": "{method}",
-                "filter": "{filter}",
-                "Chr size scaled": "True",
-            },
-        ),
-    log:
-        "{folder}/log/plot_clustering_chromosome/{sample}/{method}_filter{filter}.log",
-    conda:
-        "../envs/mc_base.yaml"
-    resources:
-        mem_mb=get_mem_mb,
-    script:
-        "../scripts/plotting/plot-clustering-scale.py"
-
-
 rule plot_SV_calls:
     input:
         counts="{folder}/{sample}/counts/{sample}.txt.gz",
@@ -170,26 +57,35 @@ rule plot_SV_calls:
         grouptrack=(
             "{folder}/{sample}/mosaiclassifier/postprocessing/group-table/{method}.tsv"
         ),
+    # One job per (sample, method, filter) writes the PDF of every chromosome:
+    # the inputs are read once instead of once per chromosome.
     output:
-        report(
-            "{folder}/{sample}/plots/sv_calls/{method}_filter{filter}/{chrom}.pdf",
-            category="SV Calls",
-            subcategory="{sample}",
-            caption="../report/sv_calls.rst",
-            labels={
-                "method": "{method}",
-                "filter": "{filter}",
-                "Chrom": "{chrom}",
-            },
-        ),
+        [
+            report(
+                "{folder}/{sample}/plots/sv_calls/{method}_filter{filter}/"
+                + chrom
+                + ".pdf",
+                category="SV Calls",
+                subcategory="{sample}",
+                caption="../report/sv_calls.rst",
+                labels={
+                    "method": "{method}",
+                    "filter": "{filter}",
+                    "Chrom": chrom,
+                },
+            )
+            for chrom in config["chromosomes"]
+        ],
     log:
-        "{folder}/log/plot_SV_calls/{sample}/{method}_filter{filter}/{chrom}.log",
+        "{folder}/log/plot_SV_calls/{sample}/{method}_filter{filter}.log",
     conda:
         "../envs/rtools.yaml"
     resources:
-        mem_mb=get_mem_mb,
+        mem_mb=mem_plot_sv_calls,
+        runtime=runtime_plot_sv_calls,
     params:
         chromosomes=lambda wc: ",".join(config["chromosomes"]),
+        pdfs=lambda wc, output: ",".join(output),
     shell:
         """
         Rscript workflow/scripts/plotting/plot-sv-calls.R \
@@ -201,8 +97,8 @@ rule plot_SV_calls:
             calls={input.calls} \
             chromosomes={params.chromosomes} \
             {input.counts} \
-            {wildcards.chrom} \
-            {output} > {log} 2>&1
+            {params.chromosomes} \
+            {params.pdfs} > {log} 2>&1
         """
 
 

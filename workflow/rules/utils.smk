@@ -14,8 +14,8 @@ rule check_sm_tag:
         "SAMtools/1.21-GCC-13.3.0",
     resources:
         mem_mb=get_mem_mb_check_sm_tag,
-    # group:
-    # "check_sm_tag"
+    group:
+        "postalign_per_cell"
     shell:
         r"""
         sample_name="{wildcards.sample}"
@@ -37,14 +37,15 @@ rule index_haplotag_bam:
         "{folder}/{sample}/haplotag/bam/{cell}.bam.htg.bai",
     log:
         "{folder}/log/index_haplotag_bam/{sample}/{cell}.log",
-    # group:
-    # "haplotagging_per_cell"
+    group:
+        "haplotag_per_cell"
     conda:
         "../envs/mc_bioinfo_tools.yaml"
     envmodules:
         "SAMtools/1.21-GCC-13.3.0",
     resources:
         mem_mb=get_mem_mb_haplotag_group,
+        runtime=runtime_light_per_cell_bam_unnamed,
     shell:
         "samtools index {input} > {log} 2>&1"
 
@@ -102,6 +103,7 @@ rule compress_indiv_strandphaser_vcf:
         "HTSlib/1.21-GCC-13.3.0",
     resources:
         mem_mb=get_mem_mb,
+        runtime=lambda wc, attempt: 30 * attempt,
     shell:
         "bgzip {input.vcf} > {log} 2>&1"
 
@@ -121,6 +123,7 @@ rule index_indiv_strandphaser_vcf:
         "HTSlib/1.21-GCC-13.3.0",
     resources:
         mem_mb=get_mem_mb,
+        runtime=lambda wc, attempt: 30 * attempt,
     shell:
         "tabix -p vcf {input.vcf} > {log} 2>&1"
 
@@ -151,14 +154,15 @@ rule index_input_bam:
         "{folder}/{sample}/bam/{cell}.sort.mdup.bam.bai",
     log:
         "{folder}/log/index_input_bam/{sample}/{cell}.log",
-    # group:
-    # "alignment_per_cell"
+    group:
+        "postalign_per_cell"
     conda:
         "../envs/mc_bioinfo_tools.yaml"
     envmodules:
         "SAMtools/1.21-GCC-13.3.0",
     resources:
-        mem_mb=get_mem_mb_alignment_group,
+        mem_mb=get_mem_mb_index_bam,
+        runtime=runtime_index_bam,
     shell:
         "samtools index {input} > {log} 2>&1"
 
@@ -195,7 +199,7 @@ if not config["download_prebuilt_indexes"] and reference_missing(
         cache: True
         resources:
             mem_mb=get_mem_mb_heavy,
-            runtime=30,
+            runtime=lambda wc, attempt: 30 * attempt,
         shell:
             "samtools faidx {input}"
 

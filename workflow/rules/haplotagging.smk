@@ -16,6 +16,8 @@ rule prepare_haplotag_input_bam:
         bai=temp("{folder}/{sample}/haplotag/input/{cell}.bam.bai"),
     log:
         "{folder}/log/prepare_haplotag_input_bam/{sample}/{cell}.log",
+    group:
+        "haplotag_per_cell"
     container:
         None
     conda:
@@ -24,7 +26,8 @@ rule prepare_haplotag_input_bam:
         "SAMtools/1.21-GCC-13.3.0",
     threads: 1
     resources:
-        mem_mb=2000,
+        mem_mb=get_mem_mb_prepare_haplotag,
+        runtime=runtime_light_per_cell_bam,
     params:
         fix=config.get("fix_sm_tag", False),
     shell:
@@ -89,12 +92,13 @@ rule haplotag_bams:
         "{folder}/{sample}/haplotag/bam/{cell}.bam.htg",
     log:
         "{folder}/log/haplotag_bams/{sample}/{cell}.log",
-    # group:
-    # "haplotagging_per_cell"
+    group:
+        "haplotag_per_cell"
     params:
         ref=config["reference"],
     resources:
         mem_mb=get_mem_mb_haplotag_group,
+        runtime=runtime_haplotag_per_cell,
     conda:
         "../envs/mc_bioinfo_tools.yaml"
     shell:
@@ -134,10 +138,13 @@ rule create_haplotag_table:
         tsv="{folder}/{sample}/haplotag/table/by-cell/{cell}.tsv",
     log:
         "{folder}/log/create_haplotag_table/{sample}.{cell}.log",
+    group:
+        "haplotag_per_cell"
     conda:
         "../envs/rtools.yaml"
     resources:
         mem_mb=get_mem_mb_create_haplotag_table,
+        runtime=runtime_haplotag_per_cell,
     script:
         "../scripts/haplotagging_scripts/haplotagTable.snakemake.R"
 
