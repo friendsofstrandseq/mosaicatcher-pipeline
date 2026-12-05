@@ -364,6 +364,8 @@ def _prov_end_sample(d, base, status, jobs, slurm_usage, t, t_sacct):
         _prov.recover_interrupted(d, base["invocation_id"])
         rec = _prov_record_for(d, base)
     rec["status"] = status
+    if "missing_outputs" in base:
+        rec["missing_outputs"] = base["missing_outputs"]
     rec["end"] = _prov.now_iso()
     # conda_export/ files of a first run exist only now
     rec["conda_envs"] = _prov_conda_envs(d)
@@ -390,6 +392,11 @@ def provenance_end(status):
         t = time.monotonic()
         if status == "error":
             status = _prov_end_status()
+        elif status == "success":
+            missing = missing_final_outputs()
+            if missing:
+                status = "incomplete"
+                base["missing_outputs"] = missing
         jobs = _prov_jobs() if status != "nothing_to_be_done" else None
         slurm_usage = None
         slurm_run_id = _prov_slurm_run_id()
