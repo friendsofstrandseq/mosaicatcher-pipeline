@@ -70,10 +70,6 @@ def aggregate_correct_cells_plot(wildcards):
         )
 
 
-def select_binbed(wildcards):
-    return get_bin_bed_file()
-
-
 def select_ashleys_labels(wildcards):
     # if bypass_ashleys is True > pick labels_ashleys_bypass.tsv
     if config["bypass_ashleys"] or config["use_light_data"]:
