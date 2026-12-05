@@ -54,11 +54,13 @@ SAFE_RERUN_TRIGGERS = ("mtime", "input")
 RERUN_TRIGGERS = ("mtime", "params", "input", "software-env", "code")
 
 # Command-line defaults of the watcher, added only when the profile does not set
-# the key (any of the keys of the tuple): the command-line defaults would be an
-# unlimited submission rate, no retries, no --keep-going, 5 s latency wait.
+# the key (any of the keys of the tuple): the command-line defaults would be the
+# local executor (a whole plate on the login node), no retries, no --keep-going,
+# 5 s latency wait.
 # Keys are profile keys (long option names); SLURM-only ones apply only when the
 # profile's executor is slurm.
 WATCHER_DEFAULTS = [
+    (("executor",), ["--executor", "slurm"], False),
     (("jobs",), ["--jobs", str(SAFE_JOBS)], False),
     (("local-cores",), ["--local-cores", str(SAFE_LOCAL_CORES)], False),
     (
@@ -181,7 +183,7 @@ def _profile_arg(profile_path: Path) -> str:
 
 def _watcher_default_args(prof: dict) -> list:
     """WATCHER_DEFAULTS for the keys the profile does not set."""
-    slurm = prof.get("executor") == "slurm"
+    slurm = prof.get("executor", "slurm") == "slurm"
     argv = []
     for keys, args, slurm_only in WATCHER_DEFAULTS:
         if any(key in prof for key in keys) or (slurm_only and not slurm):

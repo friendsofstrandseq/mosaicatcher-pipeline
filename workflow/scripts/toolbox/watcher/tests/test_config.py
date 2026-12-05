@@ -348,6 +348,22 @@ class ProfileToSettingsTest(PipelineTestCase):
         self.assertTrue(s["execution_settings"].keep_going)
         self.assertTrue(s["dag"].force_incomplete)
 
+    def test_profile_without_executor_runs_on_slurm(self):
+        """Snakemake's own default is the local executor: the watcher would run a
+        whole plate on the login node."""
+        self.write_profile("jobs: 150\n")
+        s = self.watcher_settings().settings
+        self.assertEqual(s["executor"], "slurm")
+        self.assertEqual(s["executor_settings"].init_seconds_before_status_checks,
+                         watcher_config.SAFE_INIT_SECONDS_BEFORE_STATUS_CHECKS)
+        dry = self.watcher_settings(dry_run=True).settings
+        # recent Snakemake keeps the executor and adds a dry-run "pseudo executor"
+        self.assertEqual(dry.get("pseudo_executor") or dry["executor"], "dryrun")
+
+    def test_profile_executor_wins(self):
+        self.write_profile("executor: local\n")
+        self.assertEqual(self.watcher_settings().settings["executor"], "local")
+
     def test_profile_given_as_file(self):
         """The watcher's --profile option names the YAML file; Snakemake reads
         exactly that file (a directory with config.yaml and config.v9+.yaml

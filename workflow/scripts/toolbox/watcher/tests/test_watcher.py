@@ -751,3 +751,19 @@ def test_execute_pipeline_fails_when_snakemake_succeeds_without_results(
     else:
         with pytest.raises(IncompleteRunError):
             run()
+
+
+# ------------------------------------------------------------ default executor
+@pytest.mark.parametrize(
+    "profile, added",
+    [("jobs: 5\n", True), ("executor: slurm\n", False), ("executor: local\n", False)],
+)
+def test_executor_is_slurm_unless_the_profile_names_one(cfg, fake_snakemake, profile, added):
+    cfg.profile_path.parent.mkdir(parents=True)
+    cfg.profile_path.write_text(profile)
+    argv = cfg.snakemake_argv()
+    assert ("--executor" in argv) is added
+    if added:
+        assert argv[argv.index("--executor") + 1] == "slurm"
+    slurm_only = "--slurm-init-seconds-before-status-checks"
+    assert (slurm_only in argv) is ("local" not in profile)
