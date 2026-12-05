@@ -1273,30 +1273,27 @@ def get_all_plots(wildcards):
         )
         return []
 
-    dict_cells_nb_per_sample = {k: len(v) for k, v in cell_per_sample.items()}
-    samples = list(dict_cells_nb_per_sample.keys())
-
     # QC Counts section
+    # Only the outputs of this sample: anything of another plate here would tie
+    # every plate's final_results to the slowest or failed plate of the run.
     l_outputs = list()
 
-    tmp_l_divide_count_plots = [
+    l_outputs.extend(
         expand(
             "{folder}/{sample}/plots/counts/CountComplete.{plottype}.pdf",
             folder=config["data_location"],
-            sample=sample,
+            sample=wildcards.sample,
             # plottype=["raw"],
             plottype=plottype_counts,
         )
-        for sample in samples
-    ]
-    l_outputs.extend([sub_e for e in tmp_l_divide_count_plots for sub_e in e])
+    )
 
     if config["arbigent"] is True:
         l_outputs.extend(
             expand(
                 "{folder}/{sample}/arbigent/regenotyper_allsamples_bulk/qc/lineplot_gts.pdf",
                 folder=config["data_location"],
-                sample=samples,
+                sample=wildcards.sample,
             )
         )
 
