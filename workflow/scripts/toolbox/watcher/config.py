@@ -1,12 +1,14 @@
 """PipelineConfig dataclass for the sequencing run watcher (AVITI + Illumina).
 
-Loads execution settings from a Snakemake v9 profile YAML so the profile
-remains the single source of truth. Only watcher-specific settings and
-pipeline config overrides live here.
+The Snakemake profile YAML is the single source of truth for execution
+settings: the watcher hands it to Snakemake's own command-line parser, so every
+profile key is read exactly as `snakemake --profile ...` reads it. Only
+watcher-specific settings and pipeline config overrides live here.
 """
 
 import fcntl
 import os
+import shlex
 import time
 from contextlib import contextmanager
 import json
@@ -50,6 +52,41 @@ SAFE_INIT_SECONDS_BEFORE_STATUS_CHECKS = 60
 # The watcher only reruns a job when its inputs are newer or changed.
 SAFE_RERUN_TRIGGERS = ("mtime", "input")
 RERUN_TRIGGERS = ("mtime", "params", "input", "software-env", "code")
+
+# Command-line defaults of the watcher, added only when the profile does not set
+# the key (any of the keys of the tuple): the command-line defaults would be the
+# local executor (a whole plate on the login node), no retries, no --keep-going,
+# 5 s latency wait.
+# Keys are profile keys (long option names); SLURM-only ones apply only when the
+# profile's executor is slurm.
+WATCHER_DEFAULTS = [
+    (("executor",), ["--executor", "slurm"], False),
+    (("jobs",), ["--jobs", str(SAFE_JOBS)], False),
+    (("local-cores",), ["--local-cores", str(SAFE_LOCAL_CORES)], False),
+    (
+        ("max-jobs-per-timespan", "max-jobs-per-second"),
+        ["--max-jobs-per-timespan", SAFE_MAX_JOBS_PER_TIMESPAN],
+        False,
+    ),
+    (
+        ("max-status-checks-per-second",),
+        ["--max-status-checks-per-second", str(SAFE_MAX_STATUS_CHECKS_PER_SECOND)],
+        False,
+    ),
+    (
+        ("slurm-init-seconds-before-status-checks",),
+        [
+            "--slurm-init-seconds-before-status-checks",
+            str(SAFE_INIT_SECONDS_BEFORE_STATUS_CHECKS),
+        ],
+        True,
+    ),
+    (("retries",), ["--retries", "4"], False),
+    (("latency-wait",), ["--latency-wait", "60"], False),
+    (("keep-going",), ["--keep-going"], False),
+    (("rerun-incomplete",), ["--rerun-incomplete"], False),
+    (("show-failed-logs",), ["--show-failed-logs"], False),
+]
 
 
 @contextmanager
@@ -96,33 +133,6 @@ def run_slot(slots_dir: Path, max_runs: int, poll_seconds: int = 60):
         waited += poll_seconds
 
 
-def _expand_user_vars(value):
-    """Expand $USER and ~ in string values."""
-    if isinstance(value, str):
-        return os.path.expandvars(os.path.expanduser(value))
-    return value
-
-
-def _key_values(value) -> dict:
-    """Profile value given as a mapping or as a list of "key=value" strings
-    (e.g. `resources: [serial=1]`) -> dict; integer strings become int."""
-    if not value:
-        return {}
-    if isinstance(value, dict):
-        items = value.items()
-    else:
-        items = (str(entry).split("=", 1) for entry in value)
-    out = {}
-    for key, val in items:
-        key = str(key).strip()
-        if isinstance(val, str):
-            val = val.strip()
-            if val.lstrip("-").isdigit():
-                val = int(val)
-        out[key] = val
-    return out
-
-
 def _current_year() -> int:
     return datetime.now().year
 
@@ -145,6 +155,60 @@ def _load_profile(profile_path: Path) -> dict:
     with open(profile_path) as f:
         data = yaml.safe_load(f)
     return data or {}
+
+
+def _profile_arg(profile_path: Path) -> str:
+    """Value of --profile that makes Snakemake read exactly `profile_path`.
+
+    Snakemake 9.13 only accepts a profile directory, in which it picks the
+    config.vN+.yaml of the highest N it supports (config.v9+.yaml over
+    config.yaml); recent versions (9.27) also accept the YAML file itself.
+    """
+    from snakemake.cli import get_profile_dir
+
+    target = profile_path.resolve()
+    for candidate in (profile_path.parent, profile_path):
+        try:
+            entry = get_profile_dir(str(candidate))
+        except OSError:  # a file given to a version that expects a directory
+            entry = None
+        if entry is not None and Path(entry[1]).resolve() == target:
+            return str(candidate)
+    raise ValueError(
+        f"This Snakemake version does not read {profile_path} as a profile: "
+        f"given its directory, it selects another file of that directory. "
+        f"Put the profile in a directory of its own."
+    )
+
+
+def _watcher_default_args(prof: dict) -> list:
+    """WATCHER_DEFAULTS for the keys the profile does not set."""
+    slurm = prof.get("executor", "slurm") == "slurm"
+    argv = []
+    for keys, args, slurm_only in WATCHER_DEFAULTS:
+        if any(key in prof for key in keys) or (slurm_only and not slurm):
+            continue
+        argv.extend(args)
+    return argv
+
+
+def _config_entries(config: dict) -> list:
+    """`--config` entries for a dict of Python values.
+
+    Encoded as Snakemake encodes the config it passes to its own jobs
+    (snakemake.common.dict_to_key_value_args with repr_obj=True), so the main
+    process and the SLURM jobs parse the same values; None is an empty value,
+    which Snakemake parses back to None.
+    """
+    entries = []
+    for key, value in config.items():
+        if value is None:
+            entries.append(f"{key}=")
+        elif isinstance(value, str):
+            entries.append(f"{key}='{value}'")
+        else:
+            entries.append(f"{key}={value!r}")
+    return entries
 
 
 @dataclass
@@ -301,6 +365,39 @@ class PipelineConfig:
             )
         return scalars, [path]
 
+    def snakemake_argv(
+        self, dry_run: bool = False, nolock: bool = False, extra_configfiles: tuple = ()
+    ) -> list:
+        """Snakemake command line of a launch, without the pipeline config.
+
+        The profile, the pipeline (Snakefile, working directory, config files),
+        the target, the rerun triggers (the profile's, else SAFE_RERUN_TRIGGERS)
+        and the watcher defaults for keys the profile does not set.
+        """
+        prof = _load_profile(self.profile_path)
+        argv = [
+            "all",
+            "--profile",
+            _profile_arg(self.profile_path),
+            "--snakefile",
+            str(self.pipeline_dir / "workflow" / "Snakefile"),
+            "--directory",
+            str(self.pipeline_dir),
+            "--configfile",
+            str(self.pipeline_dir / self.configfile),
+            *map(str, extra_configfiles),
+            "--rerun-triggers",
+            *rerun_trigger_names(prof),
+        ]
+        argv += _watcher_default_args(prof)
+        if dry_run:
+            argv.append("--dry-run")
+        # --nolock: skip Snakemake's working-directory lock, e.g. to resume
+        # after the previous run was killed and left a stale lock.
+        if nolock:
+            argv.append("--nolock")
+        return argv
+
     def execute_pipeline(
         self,
         data_location: str,
@@ -308,202 +405,79 @@ class PipelineConfig:
         nolock: bool = False,
         run_overrides: dict | None = None,
     ) -> bool:
-        """Run pipeline via Snakemake v9 Python API.
+        """Run the pipeline through Snakemake's own command-line front end.
 
-        All execution settings are read from the profile YAML. Config is merged
-        as: profile config < config_overrides < run_overrides < fetch_overrides.
-        Returns True on success.
+        The profile is read by Snakemake's argument parser and turned into API
+        settings by snakemake.cli.args_to_api, as for `snakemake --profile ...`:
+        every profile key (set-resources expressions, storage, executor plugin
+        settings, ...) means the same as on the command line, in every Snakemake
+        version. The watcher only adds the pipeline config, merged as: profile
+        config block < config_overrides < run_overrides < data_location <
+        fetch_overrides, and the run slot. List and dict values go to a
+        configfile (see split_structured_config).
+
+        Returns True on success; raises RuntimeError when Snakemake fails, and
+        IncompleteRunError when it succeeds but plates lack their final results.
         """
-        import immutables
-        from snakemake.api import (
-            SnakemakeApi,
-            OutputSettings,
-            ConfigSettings,
-            ResourceSettings,
-            DeploymentSettings,
-            DeploymentMethod,
-            DefaultResources,
-            DAGSettings,
-            ExecutionSettings,
-            SchedulingSettings,
-            RemoteExecutionSettings,
-            StorageSettings,
-        )
-        from snakemake.settings.types import GroupSettings, MaxJobsPerTimespan
-        from snakemake.settings.enums import RerunTrigger
-        from snakemake_executor_plugin_slurm import (
-            ExecutorSettings as SlurmExecutorSettings,
-        )
+        from snakemake.cli import args_to_api, parse_args
 
-        # Load profile
-        prof = _load_profile(self.profile_path)
-
-        # --- SLURM load safety ---
-        # Unlike the CLI, the API has no default submission limit (None means
-        # unlimited), so pass the CLI default unless the profile sets one.
-        # "max-jobs-per-timespan" wins over the deprecated "max-jobs-per-second",
-        # as on the command line.
-        if "max-jobs-per-timespan" in prof:
-            max_jobs_per_timespan = MaxJobsPerTimespan.parse_choice(
-                str(prof["max-jobs-per-timespan"])
-            )
-        elif "max-jobs-per-second" in prof:
-            max_jobs_per_timespan = MaxJobsPerTimespan(int(prof["max-jobs-per-second"]))
-        else:
-            max_jobs_per_timespan = MaxJobsPerTimespan.parse_choice(
-                SAFE_MAX_JOBS_PER_TIMESPAN
-            )
-
-        # --- Config ---
-        # Start with profile's config section, layer our overrides, then per-run
         run_id = Path(data_location).name
-        config = dict(prof.get("config", {}))
-        config.update(self.config_overrides)
-        config.update(run_overrides or {})
-        config["data_location"] = data_location
-        config.update(self.fetch_overrides(run_id))
-        requested = dict(config)  # lists move to a configfile below
-        config, extra_configfiles = self.split_structured_config(config, data_location)
+        overrides = dict(self.config_overrides)
+        overrides.update(run_overrides or {})
+        overrides["data_location"] = data_location
+        overrides.update(self.fetch_overrides(run_id))
+        profile_config = _load_profile(self.profile_path).get("config")
+        if not isinstance(profile_config, dict):  # unset, or a list of "key=value"
+            profile_config = {}
+        requested = {**profile_config, **overrides}
+        scalars, extra_configfiles = self.split_structured_config(requested, data_location)
 
-        # --- Resources ---
-        default_resources_list = prof.get("default-resources", [])
-        set_resources = prof.get("set-resources", {})
-        overwrite_resources = immutables.Map(
-            {
-                rule: immutables.Map(resources)
-                for rule, resources in set_resources.items()
-            }
+        argv = self.snakemake_argv(
+            dry_run=dry_run, nolock=nolock, extra_configfiles=extra_configfiles
         )
-
-        # Global resources and their scopes (e.g. the local "serial" resource
-        # that sizes packed job groups for sequential execution, see the profile).
-        global_resources = _key_values(prof.get("resources"))
-        resource_scopes = _key_values(prof.get("set-resource-scopes"))
-
-        # --- Job groups ---
-        # Rule-to-group overrides (`groups`) and the number of independent group
-        # jobs packed into one SLURM job (`group-components`). Without them the
-        # API runs every group with one component, i.e. the profile's packing
-        # would be silently ignored.
-        group_settings = GroupSettings(
-            overwrite_groups=immutables.Map(_key_values(prof.get("groups"))),
-            group_components=immutables.Map(
-                {k: int(v) for k, v in _key_values(prof.get("group-components")).items()}
-            ),
+        try:
+            parser, args = parse_args(argv)
+        except SystemExit as e:  # argparse error: must not end the watcher
+            raise RuntimeError(
+                f"Snakemake rejected the command line (exit status {e.code}): "
+                f"snakemake {shlex.join(argv)}"
+            ) from None
+        # The profile's config block, then ours. (On the command line, --config
+        # would replace the profile's block instead of adding to it.) Keys moved
+        # to the configfile are left out: --config would win over the file.
+        from_profile = [
+            entry
+            for entry in args.config or []
+            if entry.split("=", 1)[0] in scalars or entry.split("=", 1)[0] not in requested
+        ]
+        args.config = from_profile + _config_entries(
+            {k: v for k, v in overrides.items() if k in scalars}
         )
-
-        # --- Deployment ---
-        deployment_methods_raw = prof.get("software-deployment-method", [])
-        deployment_map = {
-            "conda": DeploymentMethod.CONDA,
-            "apptainer": DeploymentMethod.APPTAINER,
-        }
-        deployment_methods = frozenset(
-            deployment_map[m] for m in deployment_methods_raw if m in deployment_map
-        )
-
-        # --- Executor ---
-        executor_name = "dryrun" if dry_run else prof.get("executor", "slurm")
 
         logger.info(
-            "Launching Snakemake API: executor=%s, data_location=%s, profile=%s",
-            executor_name,
+            "Launching Snakemake: data_location=%s, profile=%s, command line: "
+            "snakemake %s --config %s",
             data_location,
             self.profile_path,
+            shlex.join(argv),
+            shlex.join(args.config),
         )
 
         # A dry run submits nothing: it does not need a run slot.
         max_runs = 0 if dry_run else self.max_concurrent_runs
-        with run_slot(self.run_slots_dir, max_runs), SnakemakeApi(
-            OutputSettings(verbose=False, show_failed_logs=True, dryrun=dry_run)
-        ) as api:
-            workflow_api = api.workflow(
-                resource_settings=ResourceSettings(
-                    nodes=prof.get("jobs", SAFE_JOBS),
-                    local_cores=prof.get("local-cores", SAFE_LOCAL_CORES),
-                    default_resources=DefaultResources(default_resources_list),
-                    overwrite_resources=overwrite_resources,
-                    resources=immutables.Map(global_resources),
-                    overwrite_resource_scopes=immutables.Map(resource_scopes),
-                ),
-                config_settings=ConfigSettings(
-                    configfiles=[self.pipeline_dir / self.configfile, *extra_configfiles],
-                    config=config,
-                ),
-                deployment_settings=DeploymentSettings(
-                    deployment_method=deployment_methods,
-                    conda_prefix=Path(_expand_user_vars(prof.get("conda-prefix", ""))),
-                    conda_frontend=prof.get("conda-frontend", "conda"),
-                    apptainer_prefix=Path(
-                        _expand_user_vars(prof.get("apptainer-prefix", ""))
-                    ),
-                    apptainer_args=prof.get("apptainer-args", ""),
-                ),
-                storage_settings=StorageSettings(
-                    default_storage_provider=(
-                        None
-                        if str(prof.get("default-storage-provider", "")).lower()
-                        in ("none", "")
-                        else prof["default-storage-provider"]
-                    ),
-                ),
-                snakefile=self.pipeline_dir / "workflow" / "Snakefile",
-                workdir=self.pipeline_dir,
-            )
-
-            dag_api = workflow_api.dag(
-                dag_settings=DAGSettings(
-                    targets=frozenset({"all"}),
-                    force_incomplete=prof.get("rerun-incomplete", True),
-                    rerun_triggers=frozenset(RerunTrigger[n.upper().replace("-", "_")] for n in rerun_trigger_names(prof)),
-                )
-            )
-
-            dag_api.execute_workflow(
-                executor=executor_name,
-                execution_settings=ExecutionSettings(
-                    retries=prof.get("retries", 4),
-                    latency_wait=prof.get("latency-wait", 60),
-                    keep_going=prof.get("keep-going", True),
-                    # --nolock: skip Snakemake's working-directory lock, e.g. to resume
-                    # after the previous run was killed and left a stale lock.
-                    lock=not nolock,
-                ),
-                scheduling_settings=SchedulingSettings(
-                    max_jobs_per_timespan=max_jobs_per_timespan,
-                ),
-                group_settings=group_settings,
-                remote_execution_settings=RemoteExecutionSettings(
-                    max_status_checks_per_second=prof.get(
-                        "max-status-checks-per-second",
-                        SAFE_MAX_STATUS_CHECKS_PER_SECOND,
-                    ),
-                ),
-                executor_settings=SlurmExecutorSettings(
-                    init_seconds_before_status_checks=prof.get(
-                        "slurm-init-seconds-before-status-checks",
-                        SAFE_INIT_SECONDS_BEFORE_STATUS_CHECKS,
-                    ),
-                    logdir=Path(_expand_user_vars(prof.get("slurm-logdir", ""))),
-                    keep_successful_logs=prof.get("slurm-keep-successful-logs", False),
-                    delete_logfiles_older_than=prof.get(
-                        "slurm-delete-logfiles-older-than", 30
-                    ),
-                    efficiency_report=prof.get("slurm-efficiency-report", False),
-                    efficiency_report_path=(
-                        Path(
-                            _expand_user_vars(
-                                prof.get("slurm-efficiency-report-path", "")
-                            )
-                        )
-                        if prof.get("slurm-efficiency-report-path")
-                        else None
-                    ),
-                    efficiency_threshold=prof.get("slurm-efficiency-threshold", 0.8),
-                ),
+        with run_slot(self.run_slots_dir, max_runs):
+            try:
+                # Snakemake logs the error itself and returns False.
+                ok = args_to_api(args, parser)
+            except SystemExit as e:
+                raise RuntimeError(f"Snakemake exited (status {e.code})") from None
+        if not ok:
+            raise RuntimeError(
+                f"Snakemake failed for {data_location}: see the Snakemake log "
+                f"({self.pipeline_dir / '.snakemake' / 'log'})"
             )
 
         if not dry_run:
             self.verify_outputs(requested, data_location)
-        logger.info("Snakemake API execution completed successfully.")
+        logger.info("Snakemake execution completed successfully.")
         return True

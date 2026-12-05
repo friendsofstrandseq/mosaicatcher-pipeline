@@ -2,7 +2,8 @@
 
 Monitors {watch_dir}/{year}/ for every year since --since-year, detects run
 completion via dual-snapshot stability, keeps only the Strand-seq plates of each
-run, and launches MosaiCatcher via the Snakemake v9 Python API:
+run, and launches MosaiCatcher in-process through Snakemake's command-line front
+end (the profile is read exactly as by `snakemake --profile`, see config.py):
 
 * AVITI runs: FASTQs are symlinked into {dest_base}/{run_id}/{plate}/fastq/.
 * Illumina (Genecore) runs: FASTQs are symlinked the same way into

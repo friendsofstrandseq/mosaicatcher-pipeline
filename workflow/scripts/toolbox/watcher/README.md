@@ -1,6 +1,6 @@
 # Sequencing Run Watcher (AVITI + Illumina)
 
-Monitors `/g/korbel/STOCKS/Data/Assay/sequencing/{year}/` for every year since `--since-year`, keeps the Strand-seq plates of each new run and launches MosaiCatcher via the Snakemake v9 Python API.
+Monitors `/g/korbel/STOCKS/Data/Assay/sequencing/{year}/` for every year since `--since-year`, keeps the Strand-seq plates of each new run and launches MosaiCatcher in-process through Snakemake's command-line front end (see [Profile and Snakemake settings](#profile-and-snakemake-settings)).
 
 | Platform | Run folder | How the pipeline gets the FASTQs | Output |
 |----------|------------|----------------------------------|--------|
@@ -136,7 +136,7 @@ python watcher.py mark 2026-05-29_AV233002 --status skipped --note "no Strand-se
 3. Dual-snapshot stability check (one poll interval apart) detects the end of the transfer.
 4. Strand-seq filter (see above). If no plate is left, the run is `skipped`.
 5. The FASTQs of the kept plates (AVITI and Illumina) are symlinked into `{dest-base}/{run_id}/{plate}/fastq/`.
-6. Launches the pipeline via the Snakemake Python API, once per reference (human / mouse plates), which blocks until the SLURM jobs finish. Runs are processed one at a time (or `--parallel-runs` at a time); failed runs are retried up to 3 times. A reference group whose plates all have their `final_results` is skipped, so a restart never relaunches a finished group (and never sends its e-mail twice).
+6. Launches the pipeline through Snakemake's command-line front end, once per reference (human / mouse plates), which blocks until the SLURM jobs finish. Runs are processed one at a time (or `--parallel-runs` at a time); failed runs are retried up to 3 times. A reference group whose plates all have their `final_results` is skipped, so a restart never relaunches a finished group (and never sends its e-mail twice).
 7. A launch counts as successful only if every requested plate has its `plots/final_results/{plate}.txt`. Snakemake can end successfully although restarted jobs were never resubmitted ([#172](https://github.com/friendsofstrandseq/mosaicatcher-pipeline/issues/172)): the run is then `failed` and retried like any failure, and the pipeline's e-mail reports `ERROR` ("Incomplete run") instead of `SUCCESS`. Not checked with `ashleys_pipeline_only`, `breakpointR_only` or `whatshap_only`.
 
 ## Rerun triggers
@@ -158,13 +158,40 @@ With `--parallel-runs N` (N > 1) the watcher works on up to N runs at once. Each
 
 `--max-concurrent-runs` stays the cap on controllers submitting to SLURM, over all `watch`/`rerun` processes: set it to at least N, or the extra runs wait for a slot. Each controller polls `sacct` and starts local rules on the login node, so raise N step by step and watch the load. Stopping the watcher (Ctrl-C, `kill`) stops its pipeline subprocesses.
 
+## Profile and Snakemake settings
+
+The watcher passes the profile to Snakemake's argument parser
+(`snakemake.cli.parse_args` + `args_to_api`, i.e. what `snakemake --profile`
+runs), so every profile key has the same effect as on the command line, in
+every Snakemake version: `rerun-triggers`, `set-resources` expressions and
+units (`runtime: "3*attempt"`, `runtime: "2h"`, `mem: "4GB"`),
+`local-storage-prefix`, `groups`, executor plugin settings (`slurm-*`), ...
+The watcher only adds the [rerun triggers](#rerun-triggers) when the profile
+does not set them, and the pipeline config: the profile's `config` block, then
+the built-in overrides, the run's overrides and `--config`, then
+`data_location` (later ones win; on the command line `--config` would replace
+the profile's block instead). List and dict values are passed in
+`{data_location}/config/watcher_overrides_{reference}.yaml`, because they break
+the quoting of `sbatch --wrap`.
+Each launch logs the equivalent command line (`Launching Snakemake: ...
+command line: snakemake ...`).
+
+`tests/` checks that the settings are identical to those of that command line
+(run it with the Snakemake environment in use):
+
+```bash
+cd workflow/scripts/toolbox/watcher && python -m unittest discover -s tests -p test_config.py -v
+```
+
 ## SLURM load safety
 
 - Submission rate, status-check cadence, `jobs` and `local-cores` come from the
   profile (`max-jobs-per-timespan`, `slurm-init-seconds-before-status-checks`,
-  ...). Missing keys fall back to the CLI defaults rather than the unlimited API
-  defaults (100 jobs/1 s, which never throttles in practice), 150 jobs and 16
-  local cores.
+  ...). Without `executor` in the profile, jobs go to SLURM (not to Snakemake's
+  default, the local machine); write `executor: local` to run them locally.
+  Other missing keys fall back to safe values (the command-line submission limit
+  100 jobs/1 s, which never throttles in practice, 150 jobs, 16 local cores,
+  4 retries, `--keep-going`, `--rerun-incomplete`).
 - Run slots: at most `--max-concurrent-runs` pipelines (default 2) submit to
   SLURM at the same time, counted over every `watch` and `rerun` process of the
   user (flock()ed files in `~/.mosaicatcher-watcher/run_slots/`, released by the
