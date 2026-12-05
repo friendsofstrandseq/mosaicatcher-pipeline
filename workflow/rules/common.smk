@@ -3,12 +3,31 @@ import pandas as pd
 import yaml
 
 # from scripts.utils import handle_input, make_log_useful, pipeline_aesthetic_start
-from scripts.utils import make_log_useful, pipeline_aesthetic_start
-import os, sys
+from scripts.utils import make_log_useful, pipeline_aesthetic_start, email_html
+import os, sys, subprocess, datetime
 
 # Solve LC_CTYPE issue
 
 os.environ["LC_CTYPE"] = "C"
+
+# Snakemake imports numpy, whose OpenBLAS starts one idle thread per host core
+# when the controller starts: ~135 threads per controller on a 128-core login
+# node, where a user may hold 1000 tasks in total. A handful of parallel runs then
+# makes login1 refuse to fork ("fork: Resource temporarily unavailable"). The
+# threads exist before this file is read, so only the environment can prevent them.
+if (
+    "SLURM_JOB_ID" not in os.environ
+    and "OPENBLAS_NUM_THREADS" not in os.environ
+    and (os.cpu_count() or 1) > 32
+):
+    from snakemake.logging import logger
+
+    logger.warning(
+        f"OpenBLAS started ~{os.cpu_count()} idle threads in this Snakemake "
+        "process (one per core). Start Snakemake with "
+        "`export OPENBLAS_NUM_THREADS=1` to spare the login node's per-user "
+        "task limit (fork failures)."
+    )
 
 
 # Helper Functions
@@ -65,7 +84,10 @@ if config["list_commands"] is True:
 
 # Start with aesthetic pipeline config presentation
 onstart:
-    pipeline_aesthetic_start.pipeline_aesthetic_start(config)
+    # (`container` must not start a line: Snakemake's parser reads it as the container directive)
+    pipeline_aesthetic_start.pipeline_aesthetic_start(
+        config, samples=dict_cells_nb_per_sample, container=docker_container
+    )
     write_version_stamps()
     provenance_onstart()
     # subprocess.Popen(
@@ -177,6 +199,98 @@ def reference_missing(*paths):
     schedule a re-download or re-index that would overwrite a shared file.
     """
     return not all(os.path.exists(p) for p in paths)
+
+
+# ========================================
+# Reference directory resolution
+# ========================================
+# The EMBL profiles set reference_base_dir in their `config:` block, but any
+# `--config key=value` on the command line replaces that whole block (and a
+# profile `configfile:` is replaced by any `--configfile`). reference_base_dir
+# then fell back to workflow/data/ref_genomes and the genome was downloaded and
+# bwa-indexed again (1-2 h) next to the pipeline. The directory is therefore
+# resolved here, from the config files, independently of the command line.
+
+REPO_REFERENCE_DIR = "workflow/data/ref_genomes"
+
+
+def needed_reference_files(base_dir, reference):
+    """FASTA, .fai and, when reads are aligned, the bwa index."""
+    fasta = f"{base_dir}/{reference}.fa"
+    exts = [".fai"]
+    if config.get("ashleys_pipeline") is True:
+        exts += [".amb", ".ann", ".bwt", ".pac", ".sa"]
+    return [fasta] + [fasta + ext for ext in exts]
+
+
+def reference_complete(base_dir, reference):
+    return all(os.path.exists(p) for p in needed_reference_files(base_dir, reference))
+
+
+def find_shared_reference_dir(reference):
+    """First directory of shared_reference_dirs with a complete copy, or None."""
+    for d in config.get("shared_reference_dirs") or []:
+        if d and reference_complete(os.path.normpath(d), reference):
+            return os.path.normpath(d)
+    return None
+
+
+def resolve_reference_base_dir():
+    """Return (directory or None, how it was chosen).
+
+    1. reference_base_dir from the config (config file, --config or profile).
+    2. A shared copy (shared_reference_dirs), only when the selected reference
+       still uses the in-repo default path and that copy is not complete.
+    3. None: references_data.<reference>.reference_fasta is used as is.
+    """
+    reference = config["reference"]
+    explicit = config.get("reference_base_dir")
+    if explicit:
+        return os.path.normpath(explicit), "config"
+    fasta = config["references_data"][reference].get("reference_fasta", "")
+    if os.path.dirname(fasta) == REPO_REFERENCE_DIR and not reference_complete(
+        REPO_REFERENCE_DIR, reference
+    ):
+        shared = find_shared_reference_dir(reference)
+        if shared:
+            return shared, "shared copy found in shared_reference_dirs"
+    return None, "references_data.{}.reference_fasta".format(reference)
+
+
+_ref_dir, _ref_dir_source = resolve_reference_base_dir()
+if _ref_dir:
+    config["reference_base_dir"] = _ref_dir
+
+# Refuse to download or re-index a reference when a complete shared copy exists:
+# that is a 1-2 h detour, and the target is often a directory other users cannot
+# write to. Set allow_reference_build=True to build it anyway.
+if _ref_dir and not reference_complete(_ref_dir, config["reference"]):
+    _shared = find_shared_reference_dir(config["reference"])
+    if (
+        _shared
+        and os.path.realpath(_shared) != os.path.realpath(_ref_dir)
+        and not config.get("allow_reference_build", False)
+    ):
+        _missing = [
+            os.path.basename(p)
+            for p in needed_reference_files(_ref_dir, config["reference"])
+            if not os.path.exists(p)
+        ]
+        raise ValueError(
+            f"Reference '{config['reference']}' is incomplete in "
+            f"reference_base_dir={_ref_dir} (missing: {', '.join(_missing)}), so it "
+            f"would be downloaded and/or bwa-indexed there (up to 1-2 h), while a "
+            f"complete copy exists in {_shared}.\n"
+            f"Use it with: --config reference_base_dir={_shared}\n"
+            f"or remove reference_base_dir from your config/command line (the shared "
+            f"copy is then found automatically).\n"
+            f"To build the reference in {_ref_dir} anyway: --config allow_reference_build=True"
+        )
+
+if workflow.is_main_process:
+    logger.info(
+        "Reference genome: {} (from {})".format(get_reference_fasta(), _ref_dir_source)
+    )
 
 
 def get_species_id():
@@ -390,6 +504,22 @@ if config.get("ploidy", True) is False:
     logger.warning(
         "⚠️  [WARNING] Ploidy estimation is disabled — using default diploid assumption for bcftools regenotyping."
     )
+
+
+# Removed options: a user config that still sets them keeps working, the keys
+# are dropped with a deprecation warning.
+DEPRECATED_CONFIG_KEYS = {
+    "split_qc_plot": "the per-cell split of the QC counts PDF (rule divide_pdf) was removed",
+    "plottype_consistency": "the SV consistency barplots were removed",
+    "plottype_clustering": "the SV clustering plots (sv_clustering/) were removed",
+}
+for deprecated_key, reason in DEPRECATED_CONFIG_KEYS.items():
+    if deprecated_key in config:
+        config.pop(deprecated_key)
+        logger.warning(
+            f"⚠️  [DEPRECATED] Config key '{deprecated_key}' is ignored: {reason}. "
+            "Remove it from your configuration."
+        )
 
 
 if config["strandscape_labels_path"]:
@@ -899,40 +1029,100 @@ def get_call_SNVs_bcftools_inputs(wildcards):
     return inputs
 
 
-def onsuccess_fct(log):
-    config_metadata = config_definitions = yaml.safe_load(
-        open(configfile_location.replace("config.yaml", "config_metadata.yaml"), "r")
+def notify_by_mail(status, log, note=None):
+    """Build the notification (subject + plain-text body) and send it with `mail`."""
+    import shlex
+
+    with open(configfile_location, "r") as f:
+        defaults = yaml.safe_load(f)
+    samples_info = make_log_useful.cell_counts(
+        config["data_location"], samples, dict_cells_nb_per_sample, allbams_per_sample
     )
     log_path_new = make_log_useful.make_log_useful(
-        log, "SUCCESS", config, config_metadata
+        log,
+        status,
+        config,
+        samples_info=samples_info,
+        defaults=defaults,
+        note=note,
+        **{"container": docker_container},
     )
-    shell(
-        'mail -s "[smk-wf-catalog/mosaicatcher-pipeline] v{} - [{}--{}] - SUCCESS" {} < {}'.format(
-            config["version"],
-            config["data_location"].split("/")[-1],
-            ";".join(samples),
-            config["email"],
-            log_path_new,
+    subject = make_log_useful.build_subject(
+        status,
+        config["version"],
+        config["data_location"],
+        len(samples),
+        config["reference"],
+    )
+    log_file = log[0] if isinstance(log, list) else log
+    try:
+        with open(log_file, "r", errors="replace") as f:
+            log_text = f.read()
+    except OSError:
+        log_text = ""
+    with open(log_path_new, "r") as f:
+        text_body = f.read()
+
+    # failure -> `email` only; success -> also `email_team` and the plate owner (see email_html.py)
+    to, cc = email_html.resolve_recipients(status, config, list(samples))
+    if not to:
+        return
+    run_part = None
+    if config.get("email_run_part"):
+        run_part = tuple(int(x) for x in str(config["email_run_part"]).split("/"))
+    html_body = email_html.build_html(
+        status,
+        config,
+        samples_info,
+        log_text=log_text,
+        **{"container": docker_container},
+        start=make_log_useful.parse_start_time(log_file),
+        end=datetime.datetime.now(),
+        run_part=run_part,
+        snakemake_log=str(log_file),
+        note=note,
+    )
+    try:
+        email_html.send_email(subject, to[0], to, cc, text_body, html_body)
+    except Exception as exc:
+        print(
+            "HTML e-mail failed ({}), falling back to `mail` (plain text, {})".format(
+                exc, ", ".join(to)
+            )
         )
+        # not shell(): Snakemake would interpret braces of the subject as wildcards
+        subprocess.run(
+            "mail -s {} {} < {}".format(
+                shlex.quote(subject),
+                shlex.quote(" ".join(to)),
+                shlex.quote(log_path_new),
+            ),
+            shell=True,
+            check=True,
+        )
+
+
+def onsuccess_fct(log):
+    # Snakemake can end successfully although restarted jobs were never
+    # resubmitted (issue #172): look at the targets before announcing success.
+    ashleys_only = config.get("ashleys_pipeline") and config.get(
+        "ashleys_pipeline_only"
     )
+    missing = (
+        [] if ashleys_only else make_log_useful.missing_outputs(get_final_output())
+    )
+    if missing:
+        notify_by_mail(
+            "ERROR",
+            log,
+            note=make_log_useful.incomplete_note(missing, config["data_location"]),
+        )
+    else:
+        notify_by_mail("SUCCESS", log)
 
 
 def onerror_fct(log):
-    config_metadata = config_definitions = yaml.safe_load(
-        open(configfile_location.replace("config.yaml", "config_metadata.yaml"), "r")
-    )
-    log_path_new = make_log_useful.make_log_useful(
-        log, "ERROR", config, config_metadata
-    )
-    shell(
-        'mail -s "[smk-wf-catalog/mosaicatcher-pipeline] v{} - [{}--{}] - ERROR" {} < {}'.format(
-            config["version"],
-            config["data_location"].split("/")[-1],
-            ";".join(samples),
-            config["email"],
-            log_path_new,
-        )
-    )
+    notify_by_mail("ERROR", log)
 
 
 def get_scnova_final_output(wildcards):
@@ -1088,15 +1278,6 @@ def get_all_plots(wildcards):
     samples = list(dict_cells_nb_per_sample.keys())
 
     # QC Counts section
-    # Create a tmp dictionnary and a corresponding PDF page for each of the cell of the run
-
-    tmp_dict = {
-        s: {i + 1: c for i, c in enumerate(cell_list)}
-        for s, cell_list in cell_per_sample.items()
-    }
-    for s in tmp_dict.keys():
-        tmp_dict[s][0] = "SummaryPage"
-
     l_outputs = list()
 
     tmp_l_divide_count_plots = [
@@ -1110,24 +1291,6 @@ def get_all_plots(wildcards):
         for sample in samples
     ]
     l_outputs.extend([sub_e for e in tmp_l_divide_count_plots for sub_e in e])
-
-    if config["split_qc_plot"] is True:
-        # print("OK")
-
-        tmp_l_divide = [
-            expand(
-                "{folder}/{sample}/plots/counts_{plottype}/{cell}.{i}.pdf",
-                folder=config["data_location"],
-                sample=sample,
-                plottype=["raw"],
-                # plottype=plottype_counts,
-                cell=tmp_dict[sample][i],
-                i=i,
-            )
-            for sample in samples
-            for i in range(dict_cells_nb_per_sample[sample] + 1)
-        ]
-        l_outputs.extend([sub_e for e in tmp_l_divide for sub_e in e])
 
     if config["arbigent"] is True:
         l_outputs.extend(
@@ -1156,45 +1319,7 @@ def get_all_plots(wildcards):
         )
 
     # Always add SV calling and downstream outputs (regardless of ploidy setting)
-    # SV_consistency section
-
-    # l_outputs.extend(
-    #     [
-    #         sub_e
-    #         for e in [
-    #             expand(
-    #                 "{folder}/{sample}/plots/sv_consistency/{method}_filter{filter}.consistency-barplot-{plottype}.pdf",
-    #                 folder=config["data_location"],
-    #                 sample=wildcards.sample,
-    #                 method=method,
-    #                 plottype=config["plottype_consistency"],
-    #                 filter=config["methods"][method]["filter"],
-    #             )
-    #             for method in config["methods"]
-    #         ]
-    #         for sub_e in e
-    #     ]
-    # )
-
     if config["arbigent"] is False:
-        l_outputs.extend(
-            [
-                sub_e
-                for e in [
-                    expand(
-                        "{folder}/{sample}/plots/sv_clustering/{method}-filter{filter}-{plottype}.pdf",
-                        folder=config["data_location"],
-                        sample=wildcards.sample,
-                        method=method,
-                        plottype=config["plottype_clustering"],
-                        filter=config["methods"][method]["filter"],
-                    )
-                    for method in config["methods"]
-                ]
-                for sub_e in e
-            ]
-        )
-
         l_outputs.extend(
             [
                 sub_e

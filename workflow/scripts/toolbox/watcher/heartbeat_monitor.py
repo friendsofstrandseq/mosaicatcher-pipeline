@@ -1,4 +1,4 @@
-"""Heartbeat monitor for the AVITI watcher.
+"""Heartbeat monitor for the sequencing run watcher.
 
 Run from cron every ~15 min. Reads the heartbeat file written by watcher.py
 on every poll iteration; if the heartbeat is older than --threshold-hours
@@ -55,10 +55,11 @@ def _format_age(seconds: float) -> str:
 
 def _send_mail(recipient: str, subject: str, body: str) -> None:
     """Send via the system `mail` command. Raises on non-zero exit."""
+    # Bytes, not `text=True`: cron runs this with the system python3 (3.6 on the
+    # cluster), and its C locale would not encode non-ASCII text either.
     subprocess.run(
         ["mail", "-s", subject, recipient],
-        input=body,
-        text=True,
+        input=body.encode("utf-8"),
         check=True,
     )
 
@@ -131,7 +132,7 @@ def main(argv=None):
         subject = f"{SUBJECT_TAG} No heartbeat for {age_hours:.1f}h on {hostname}"
 
     body = (
-        f"The AVITI watcher has not written a heartbeat for {age_label}.\n"
+        f"The run watcher has not written a heartbeat for {age_label}.\n"
         "\n"
         f"Heartbeat file:  {heartbeat}\n"
         f"Last seen (UTC): {last_seen_iso}\n"

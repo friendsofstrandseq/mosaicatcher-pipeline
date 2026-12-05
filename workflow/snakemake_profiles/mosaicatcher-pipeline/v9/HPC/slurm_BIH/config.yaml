@@ -33,6 +33,10 @@ apptainer-args: "-B /fast,/fast"     # Additional arguments to pass to Apptainer
 set-resources:
   - install_T2T_BSgenome_tarball:partition=medium
   - samtools_faindex:partition=medium
+  # haplotag_per_cell job group: all members must request the same partition
+  - prepare_haplotag_input_bam:partition=medium
+  - haplotag_bams:partition=medium
+  - index_haplotag_bam:partition=medium
   - create_haplotag_table:partition=medium
   - mosaiClassifier_calc_probs:partition=medium
   - create_haplotag_likelihoods:partition=medium

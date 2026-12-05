@@ -37,7 +37,6 @@ All these arguments can be specified in two ways:
 | `ashleys_threshold`     | Threshold for Ashleys-qc binary classification                                                                                                                 | Float          | 0.5     |
 | `MultiQC`               | Enable or disable MultiQC analysis (includes FastQC, samtools flagstats & idxstats)                                                                            | Boolean        | False   |
 | `hand_selection`        | Enable or disable hand selection through the Jupyter Notebook                                                                                                  | Boolean        | False   |
-| `split_qc_plot`         | Enable or disable the split of QC plot into individual pages plots                                                                                             | Boolean        | False   |
 
 ### Reference data & Chromosomes
 
