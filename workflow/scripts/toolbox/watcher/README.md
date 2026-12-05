@@ -187,7 +187,9 @@ cd workflow/scripts/toolbox/watcher && python -m unittest discover -s tests -p t
 
 - Submission rate, status-check cadence, `jobs` and `local-cores` come from the
   profile (`max-jobs-per-timespan`, `slurm-init-seconds-before-status-checks`,
-  ...). Missing keys fall back to safe values (the command-line submission limit
+  ...). Without `executor` in the profile, jobs go to SLURM (not to Snakemake's
+  default, the local machine); write `executor: local` to run them locally.
+  Other missing keys fall back to safe values (the command-line submission limit
   100 jobs/1 s, which never throttles in practice, 150 jobs, 16 local cores,
   4 retries, `--keep-going`, `--rerun-incomplete`).
 - Run slots: at most `--max-concurrent-runs` pipelines (default 2) submit to
