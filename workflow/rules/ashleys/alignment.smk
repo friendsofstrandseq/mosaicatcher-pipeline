@@ -212,8 +212,11 @@ rule ashleys_mark_duplicates:
 
 
 rule ashleys_symlink_bam_ashleys:
-    group:
-        "postalign_per_cell"
+    # Two symlinks per cell. Its input list depends on the mosaic_count
+    # checkpoint (cells with mapped reads), so it never joined the
+    # postalign_per_cell chain: each cell became its own 1-min SLURM job (96 per
+    # plate, sacct Nov 2026). On the controller host it takes milliseconds.
+    localrule: True
     input:
         bam="{folder}/{sample}/bam/{cell}.sort.mdup.bam",
         bai="{folder}/{sample}/bam/{cell}.sort.mdup.bam.bai",
@@ -224,5 +227,8 @@ rule ashleys_symlink_bam_ashleys:
         "{folder}/log/symlink_selected_bam/{sample}/{cell}.log",
     conda:
         "../../envs/mc_base.yaml"
+    # no container start on the login node (as symlink_selected_bam)
+    container:
+        None
     script:
         "../../scripts/ashleys/utils/symlink_selected_bam.py"

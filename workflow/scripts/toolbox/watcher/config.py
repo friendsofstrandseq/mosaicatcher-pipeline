@@ -103,6 +103,26 @@ def _expand_user_vars(value):
     return value
 
 
+def _key_values(value) -> dict:
+    """Profile value given as a mapping or as a list of "key=value" strings
+    (e.g. `resources: [serial=1]`) -> dict; integer strings become int."""
+    if not value:
+        return {}
+    if isinstance(value, dict):
+        items = value.items()
+    else:
+        items = (str(entry).split("=", 1) for entry in value)
+    out = {}
+    for key, val in items:
+        key = str(key).strip()
+        if isinstance(val, str):
+            val = val.strip()
+            if val.lstrip("-").isdigit():
+                val = int(val)
+        out[key] = val
+    return out
+
+
 def _current_year() -> int:
     return datetime.now().year
 
@@ -309,7 +329,7 @@ class PipelineConfig:
             RemoteExecutionSettings,
             StorageSettings,
         )
-        from snakemake.settings.types import MaxJobsPerTimespan
+        from snakemake.settings.types import GroupSettings, MaxJobsPerTimespan
         from snakemake.settings.enums import RerunTrigger
         from snakemake_executor_plugin_slurm import (
             ExecutorSettings as SlurmExecutorSettings,
@@ -355,6 +375,23 @@ class PipelineConfig:
             }
         )
 
+        # Global resources and their scopes (e.g. the local "serial" resource
+        # that sizes packed job groups for sequential execution, see the profile).
+        global_resources = _key_values(prof.get("resources"))
+        resource_scopes = _key_values(prof.get("set-resource-scopes"))
+
+        # --- Job groups ---
+        # Rule-to-group overrides (`groups`) and the number of independent group
+        # jobs packed into one SLURM job (`group-components`). Without them the
+        # API runs every group with one component, i.e. the profile's packing
+        # would be silently ignored.
+        group_settings = GroupSettings(
+            overwrite_groups=immutables.Map(_key_values(prof.get("groups"))),
+            group_components=immutables.Map(
+                {k: int(v) for k, v in _key_values(prof.get("group-components")).items()}
+            ),
+        )
+
         # --- Deployment ---
         deployment_methods_raw = prof.get("software-deployment-method", [])
         deployment_map = {
@@ -386,6 +423,8 @@ class PipelineConfig:
                     local_cores=prof.get("local-cores", SAFE_LOCAL_CORES),
                     default_resources=DefaultResources(default_resources_list),
                     overwrite_resources=overwrite_resources,
+                    resources=immutables.Map(global_resources),
+                    overwrite_resource_scopes=immutables.Map(resource_scopes),
                 ),
                 config_settings=ConfigSettings(
                     configfiles=[self.pipeline_dir / self.configfile, *extra_configfiles],
@@ -433,6 +472,7 @@ class PipelineConfig:
                 scheduling_settings=SchedulingSettings(
                     max_jobs_per_timespan=max_jobs_per_timespan,
                 ),
+                group_settings=group_settings,
                 remote_execution_settings=RemoteExecutionSettings(
                     max_status_checks_per_second=prof.get(
                         "max-status-checks-per-second",
