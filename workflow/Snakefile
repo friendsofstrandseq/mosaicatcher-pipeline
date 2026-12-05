@@ -112,3 +112,8 @@ onerror:
     provenance_end("error")
     if config["email"]:
         onerror_fct(log)
+
+
+# Last: the preflight report looks at every rule (software of rules that run
+# outside the container).
+include: "rules/preflight.smk"
