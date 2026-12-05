@@ -52,7 +52,9 @@ rule run_strandphaser_per_chrom:
     output:
         "{folder}/{sample}/strandphaser/StrandPhaseR_analysis.{chrom}/Phased/phased_haps.txt",
         # temp: the compressed copy (compress_indiv_strandphaser_vcf) replaces it
-        temp("{folder}/{sample}/strandphaser/StrandPhaseR_analysis.{chrom}/VCFfiles/{chrom}_phased.vcf"),
+        temp(
+            "{folder}/{sample}/strandphaser/StrandPhaseR_analysis.{chrom}/VCFfiles/{chrom}_phased.vcf"
+        ),
     log:
         "{folder}/log/run_strandphaser_per_chrom/{sample}/{chrom}.log",
     conda:
