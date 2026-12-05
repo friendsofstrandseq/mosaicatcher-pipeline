@@ -3,10 +3,23 @@
 # --------------------------------------------------------
 
 # MosaiCatcher version
-version: 2.5.1
+version: 2.5.6
 
 # Email for notifications about the pipeline's status
 email: ""
+# Extra recipients of SUCCESS e-mails only (a failure always goes to `email` alone)
+email_team: ""
+# SUCCESS e-mails also reach the plate owner when a sample name starts with the first
+# name of exactly one member of the EMBL group below (apis.embl.de/pgs/json/group/<id>)
+email_owner_lookup: False
+email_group_id: 321
+# "1/2": mention in the e-mail that this run is reported in two parts (set by the watcher)
+email_run_part: ""
+
+# Preflight check printed at start (reference, container, conda envs, BSgenome,
+# disk space), with what would be downloaded or built before the first job.
+# "warn": print only; "strict": stop if anything must be downloaded/built; "off"
+preflight: "warn"
 
 # List of samples to process if multiple are specified
 samples_to_process: []
@@ -76,6 +89,12 @@ min_snps_for_phasing: 5
 # (default) they fail with a clear message and are effectively excluded.
 allow_empty_phasing: False
 
+# Each output folder records the version that produced it
+# (<sample>/config/pipeline_version). A run of another version on that folder
+# stops at start; set True to continue on purpose (the stamp is updated and the
+# previous one kept in config/pipeline_version.history).
+allow_version_change: False
+
 # --------------------------------------------------------
 # GENECORE Configuration
 # --------------------------------------------------------
@@ -92,10 +111,22 @@ genecore_regex_element: "PE20"
 # Reference genome used by BWA to map FASTQ files
 reference: "hg38"
 
-# Base directory for reference genomes
-# Leave unset to use workflow/data/ref_genomes (default fallback in external_data.smk)
-# Multi-user HPC: set to "/scratch_cached/korbel/references" via profile or --config reference_base_dir=...
+# Base directory for reference genomes (<reference>.fa, .fai and bwa index).
+# Leave unset to use a shared copy from shared_reference_dirs if one is complete,
+# otherwise workflow/data/ref_genomes (downloaded and indexed on first use).
 # reference_base_dir: ""
+
+# Read-only reference directories shared by a group, searched in order when
+# reference_base_dir is not set. The first one holding the selected reference
+# (FASTA, .fai and, for FASTQ input, the bwa index) is used. Directories that do
+# not exist are ignored, so this has no effect outside EMBL.
+shared_reference_dirs:
+  - "/scratch/korbel/shared/references"
+
+# A reference is never downloaded or indexed into reference_base_dir when a
+# complete copy exists in shared_reference_dirs (the run stops with a message).
+# Set to True to build it anyway.
+allow_reference_build: False
 
 # Download pre-built BWA indexes from iGenomes (if available) instead of building locally
 # True: Try to download pre-built indexes from AWS iGenomes (faster, requires internet)
@@ -104,8 +135,8 @@ reference: "hg38"
 download_prebuilt_indexes: False
 
 # Reference assemblies data
-# NOTE: reference_fasta paths will use reference_base_dir if set in profile or command line
-# Default paths use workflow/data/ref_genomes, override uses /scratch_cached/korbel/references
+# NOTE: reference_fasta is replaced by <reference_base_dir>/<reference>.fa when
+# reference_base_dir is set or a shared copy is found (see above)
 references_data:
   "hg38":
     # Existing fields
@@ -638,20 +669,9 @@ scNOVA_scripts:
 # Plotting options
 # --------------------------------------------------------
 
-# Split / Do not split QC counts plot into single individual images (limit jobs)
-split_qc_plot: False
-
 plottype_counts:
   - "raw"
   - "normalised"
-
-plottype_consistency:
-  - "byaf"
-  - "bypos"
-
-plottype_clustering:
-  - "position"
-  - "chromosome"
 
 scTRIP_multiplot: False
 
