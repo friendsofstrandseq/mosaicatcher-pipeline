@@ -720,16 +720,18 @@ def test_modes_without_final_results_are_not_verified(cfg, tmp_path, mode):
 
 @pytest.fixture
 def fake_snakemake(monkeypatch):
-    """Stand-in for the Snakemake API: the workflow 'succeeds' and produces nothing."""
+    """Stand-in for Snakemake's command-line front end: the workflow 'succeeds'
+    and produces nothing."""
+    from types import SimpleNamespace
     from unittest.mock import MagicMock
 
-    names = [
-        "snakemake", "snakemake.api", "snakemake.settings", "snakemake.settings.types",
-        "snakemake.settings.enums", "snakemake_executor_plugin_slurm", "immutables",
-    ]
-    for name in names:
-        monkeypatch.setitem(sys.modules, name, MagicMock())
-    return sys.modules["snakemake.api"]
+    cli = MagicMock()
+    cli.get_profile_dir.side_effect = lambda d: (d, Path(d) / "config.v9+.yaml")
+    cli.parse_args.return_value = (MagicMock(), SimpleNamespace(config=None))
+    cli.args_to_api.return_value = True
+    monkeypatch.setitem(sys.modules, "snakemake", MagicMock(cli=cli))
+    monkeypatch.setitem(sys.modules, "snakemake.cli", cli)
+    return cli
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
@@ -749,3 +751,19 @@ def test_execute_pipeline_fails_when_snakemake_succeeds_without_results(
     else:
         with pytest.raises(IncompleteRunError):
             run()
+
+
+# ------------------------------------------------------------ default executor
+@pytest.mark.parametrize(
+    "profile, added",
+    [("jobs: 5\n", True), ("executor: slurm\n", False), ("executor: local\n", False)],
+)
+def test_executor_is_slurm_unless_the_profile_names_one(cfg, fake_snakemake, profile, added):
+    cfg.profile_path.parent.mkdir(parents=True)
+    cfg.profile_path.write_text(profile)
+    argv = cfg.snakemake_argv()
+    assert ("--executor" in argv) is added
+    if added:
+        assert argv[argv.index("--executor") + 1] == "slurm"
+    slurm_only = "--slurm-init-seconds-before-status-checks"
+    assert (slurm_only in argv) is ("local" not in profile)

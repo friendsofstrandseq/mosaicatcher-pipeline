@@ -50,10 +50,10 @@ listed below.
 | arrays (`slurm-array-jobs`) | plugin 2.8.0: (1) every task of an array takes the status of the task holding the array's id: running bwa tasks were reported done and the next step read a truncated BAM; one OOM task failed the whole array; (2) jobs not submitted are dropped when fewer than all ready jobs are passed (stalls with the submission rate limit, issue #473); (3) every task checks the outputs of the array's first job, so the other tasks fail (#488); (4) every task gets the resources of the first job (a positive control's 20 h bwa runtime for all, or 30 min for the control) | plugin: key array task status by `<id>_<task>`, never drop jobs, #489, one array per resource set, arrays of job groups, `--slurm-array-throttle` |
 | account auto-detection | plugin passes `| tail -1` to `sacct` ("sacct: invalid option -- '1'") | plugin: parse the last line in Python |
 
-The production watcher now forwards `groups`, `group-components`, `resources`
-and `set-resource-scopes` from the profile, so these settings behave the same
-from the command line and from the watcher. `set-resources` values must be
-integers there (expressions such as `3*attempt` are rejected by the API).
+The production watcher reads the profile with Snakemake's own command-line
+parser, so `groups`, `group-components`, `resources`, `set-resource-scopes`,
+`rerun-triggers` and `set-resources` expressions (`3*attempt`, `2h`) behave the
+same from the command line and from the watcher.
 
 Failure handling, measured with one cell running out of memory among 6
 (`mem_mb = 1000 * attempt`, `retries: 2`):
