@@ -154,10 +154,13 @@ print_usage_and_stop <- function(msg = NULL) {
   if (!is.null(msg)) {
     message(msg)
   }
-  message("Plot Strand-seq counts of all cells for a single chromosome.                    ")
+  message("Plot Strand-seq counts of all cells, one PDF per chromosome.                     ")
   message("                                                                                ")
   message("Usage:                                                                          ")
-  message("    Rscript chrom.R [OPTIONS] <count-file> <chrom> <out.pdf>                    ")
+  message("    Rscript chrom.R [OPTIONS] <count-file> <chroms> <out.pdfs>                  ")
+  message("                                                                                ")
+  message("<chroms> and <out.pdfs> are comma-separated lists of the same length: the plot  ")
+  message("of the i-th chromosome is written to the i-th PDF. Inputs are read only once.   ")
   message("                                                                                ")
   message("OPTIONS (no spaces around `=`):                                                 ")
   message("    per-page=<int>            Number of cells to be printed per page            ")
@@ -194,14 +197,19 @@ if (length(args) < 3) {
 }
 assembly <- "hg38"
 f_counts <- args[length(args) - 2]
-CHROM <- args[length(args) - 1]
-f_out <- args[length(args)]
+CHROMS <- unlist(strsplit(args[length(args) - 1], ","))
+f_outs <- unlist(strsplit(args[length(args)], ","))
+if (length(CHROMS) != length(f_outs)) {
+  print_usage_and_stop("[Error] <chroms> and <out.pdfs> must have the same length!")
+}
 
 f_segments <- NULL
 f_calls <- NULL
 f_truth <- NULL
 f_strand <- NULL
 f_complex <- NULL
+f_groups <- NULL
+f_scsegments <- NULL
 
 # f_segments <- arg.segments
 # f_scsegments <- arg.singlecellsegments
@@ -299,9 +307,8 @@ counts[, sample_cell := paste(sample, "-", cell)]
 setkey(counts, chrom, sample_cell)
 bins <- unique(counts[, .(chrom, start, end)])
 
-### Check CHROM:
-assert_that(CHROM %in% unique(counts$chrom)) %>% invisible()
-counts <- counts[chrom == CHROM]
+### Check CHROMS:
+assert_that(all(CHROMS %in% unique(counts$chrom))) %>% invisible()
 
 
 
@@ -331,8 +338,6 @@ if (!is.null(f_calls)) {
   if (length(set_diff) > 0) {
     message("[Warning] SV calls and Counts differ in cells: ", set_diff)
   }
-
-  svs <- svs[chrom == CHROM]
 }
 
 ### Check segment table
@@ -390,10 +395,6 @@ if (!is.null(f_segments)) {
 
 
   seg[, SV_class := rep(c("bg1", "bg2"), .N)[1:.N], by = chrom]
-
-
-
-  seg <- seg[chrom == CHROM]
 }
 
 ### Check simulated variants
@@ -420,8 +421,6 @@ if (!is.null(f_truth)) {
   if (length(set_diff) > 0) {
     message("[Warning] True SVs and Counts differ in cells: ", set_diff)
   }
-
-  simul <- simul[chrom == CHROM]
 }
 
 ### Check strand states file
@@ -447,8 +446,6 @@ if (!is.null(f_strand)) {
       set_diff
     )
   }
-
-  strand <- strand[chrom == CHROM]
 }
 
 ### Check complex regions file
@@ -460,14 +457,6 @@ if (!is.null(f_complex)) {
     "start" %in% colnames(complex),
     "end" %in% colnames(complex)
   ) %>% invisible()
-
-  complex <- complex[chrom == CHROM]
-  message(
-    "   --> Found ",
-    nrow(complex),
-    " complex region(s) in chromosome ",
-    CHROM
-  )
 }
 
 ### Check SV groups file
@@ -481,8 +470,6 @@ if (!is.null(f_groups)) {
     "group_id" %in% colnames(groups)
   ) %>% invisible()
   groups[, group_id := paste("SV group", group_id)]
-  groups <- groups[chrom == CHROM]
-  message("   --> Found ", nrow(groups), " SV groups in chromosome ", CHROM)
 }
 
 ### Check single cell segmentation file
@@ -500,8 +487,6 @@ if (!is.null(f_scsegments)) {
     "position" %in% colnames(scsegments)
   ) %>% invisible()
   scsegments[, sample_cell := paste(sample, "-", cell)]
-
-  scsegments <- scsegments[chrom == CHROM]
 }
 
 
@@ -509,264 +494,301 @@ if (!is.null(f_scsegments)) {
 # Actual plot                                                                  #
 ################################################################################
 
-
-# Plot always a few cells per page!
-y_lim <- 3 * counts[, median(w + c)]
-# x_lim <- seg_max[seg_max$chrom == "chr1", "V1"][[1]] * 100000
-n_cells <- length(unique(counts[, sample_cell]))
-i <- 1
-
-
-message(" * Plotting ", CHROM, " (", f_out, ")")
-cairo_pdf(f_out,
-  width = 14,
-  height = 10,
-  onefile = T
-)
-while (i <= n_cells) {
-  message(" * Processing cells from ", i, " to ", i + cells_per_page - 1)
-
-  # Subset to this set of cells:
-  CELLS <-
-    unique(counts[, .(sample_cell)])[i:(min(i + cells_per_page - 1, n_cells))]
-  setkey(CELLS, sample_cell)
-
-  # Subset counts
-  local_counts <-
-    counts[CELLS, on = .(sample_cell), nomatch = 0]
-
-  # Start major plot
-  plt <- ggplot(local_counts)
-
-  # Add background colors for segments, if available:
-  # if (background_segment == TRUE) {
+# One PDF per chromosome. The tables above are read once; each call works on
+# its own chromosome subset (local copies), so the output is the same as one
+# script run per chromosome.
+plot_chromosome <- function(CHROM, f_out) {
+  counts <- counts[chrom == CHROM]
+  if (!is.null(f_calls)) {
+    svs <- svs[chrom == CHROM]
+  }
   if (!is.null(f_segments)) {
-    message("   * Adding segment colors")
-    # Segments need to be multiplied by "CELLS"
-    local_seg <- CELLS[, as.data.table(seg), by = sample_cell]
-    if (nrow(local_seg) > 0) {
-      plt <- plt +
-        geom_rect(
-          data = local_seg,
-          alpha = 0.4,
-          aes(
-            xmin = start,
-            xmax = end,
-            ymin = -Inf,
-            ymax = Inf,
-            fill = SV_class
+    seg <- seg[chrom == CHROM]
+  }
+  if (!is.null(f_truth)) {
+    simul <- simul[chrom == CHROM]
+  }
+  if (!is.null(f_strand)) {
+    strand <- strand[chrom == CHROM]
+  }
+  if (!is.null(f_complex)) {
+    complex <- complex[chrom == CHROM]
+    message(
+      "   --> Found ",
+      nrow(complex),
+      " complex region(s) in chromosome ",
+      CHROM
+    )
+  }
+  if (!is.null(f_groups)) {
+    groups <- groups[chrom == CHROM]
+    message("   --> Found ", nrow(groups), " SV groups in chromosome ", CHROM)
+  }
+  if (!is.null(f_scsegments)) {
+    scsegments <- scsegments[chrom == CHROM]
+  }
+
+  # Plot always a few cells per page!
+  y_lim <- 3 * counts[, median(w + c)]
+  # x_lim <- seg_max[seg_max$chrom == "chr1", "V1"][[1]] * 100000
+  n_cells <- length(unique(counts[, sample_cell]))
+  i <- 1
+
+
+  message(" * Plotting ", CHROM, " (", f_out, ")")
+  cairo_pdf(f_out,
+    width = 14,
+    height = 10,
+    onefile = T
+  )
+  while (i <= n_cells) {
+    message(" * Processing cells from ", i, " to ", i + cells_per_page - 1)
+
+    # Subset to this set of cells:
+    CELLS <-
+      unique(counts[, .(sample_cell)])[i:(min(i + cells_per_page - 1, n_cells))]
+    setkey(CELLS, sample_cell)
+
+    # Subset counts
+    local_counts <-
+      counts[CELLS, on = .(sample_cell), nomatch = 0]
+
+    # Start major plot
+    plt <- ggplot(local_counts)
+
+    # Add background colors for segments, if available:
+    # if (background_segment == TRUE) {
+    if (!is.null(f_segments)) {
+      message("   * Adding segment colors")
+      # Segments need to be multiplied by "CELLS"
+      local_seg <- CELLS[, as.data.table(seg), by = sample_cell]
+      if (nrow(local_seg) > 0) {
+        plt <- plt +
+          geom_rect(
+            data = local_seg,
+            alpha = 0.4,
+            aes(
+              xmin = start,
+              xmax = end,
+              ymin = -Inf,
+              ymax = Inf,
+              fill = SV_class
+            )
+          ) + labs(fill = "Sample level\nsegmentation") + scale_fill_manual(values = manual_colors_bg) + new_scale_fill()
+      }
+      # }
+    }
+
+    # Add colors for SV calls, if available
+    if (!is.null(f_calls)) {
+      message("   * Adding SV calls")
+      local_svs <- svs[CELLS, on = .(sample_cell), nomatch = 0]
+      if (nrow(local_svs) > 0) {
+        plt <- plt + new_scale("fill") +
+
+          geom_rect(
+            data = local_svs,
+            alpha = 0.6,
+            aes(
+              xmin = start,
+              xmax = end,
+              ymin = -Inf,
+              ymax = Inf,
+              fill = SV_class
+            )
+          ) + labs(fill = "SV class") + scale_fill_manual(values = manual_colors_sv, drop = FALSE) + new_scale_fill()
+      }
+    }
+
+    # Add bars for true SVs, if available
+    if (!is.null(f_truth)) {
+      message("   * Adding true SVs")
+      local_sim <- simul[CELLS, on = .(sample_cell), nomatch = 0]
+      if (nrow(local_sim) > 0) {
+        plt <- plt +
+          geom_rect(
+            data = local_sim,
+            aes(
+              xmin = start,
+              xmax = end,
+              ymin = y_lim,
+              ymax = Inf,
+              fill = SV_class
+            )
           )
-        ) + labs(fill = "Sample level\nsegmentation") + scale_fill_manual(values = manual_colors_bg) + new_scale_fill()
+      }
+    }
+
+    # Add lines for single cell segmentation, if available
+    # if (background_segment == TRUE) {
+    if (!is.null(f_scsegments)) {
+      message("   * Adding single cell segments")
+      local_scsegments <-
+        scsegments[CELLS, on = .(sample_cell), nomatch = 0]
+      if (nrow(local_scsegments) > 0) {
+        local_scsegments$cat <- rep("dashed", nrow(local_scsegments))
+        plt <- plt +
+          geom_segment(
+            data = local_scsegments,
+            aes(
+              x = position,
+              xend = position,
+              y = -Inf,
+              yend = y_lim,
+              linetype = "dashed"
+            ),
+            linetype = "dashed",
+            color = "black"
+          ) + scale_linetype_manual("Single-cell\nsegmentation", values = c("dashed" = 1))
+      }
     }
     # }
-  }
 
-  # Add colors for SV calls, if available
-  if (!is.null(f_calls)) {
-    message("   * Adding SV calls")
-    local_svs <- svs[CELLS, on = .(sample_cell), nomatch = 0]
-    if (nrow(local_svs) > 0) {
-      plt <- plt + new_scale("fill") +
-
-        geom_rect(
-          data = local_svs,
-          alpha = 0.6,
-          aes(
-            xmin = start,
-            xmax = end,
-            ymin = -Inf,
-            ymax = Inf,
-            fill = SV_class
-          )
-        ) + labs(fill = "SV class") + scale_fill_manual(values = manual_colors_sv, drop = FALSE) + new_scale_fill()
+    # Add bars for strand states, if available
+    if (!is.null(f_strand)) {
+      message("   * Adding strand states")
+      local_strand <-
+        strand[CELLS, on = .(sample_cell), nomatch = 0]
+      if (nrow(local_strand) > 0) {
+        plt <- plt +
+          geom_rect(
+            data = local_strand,
+            aes(
+              xmin = start,
+              xmax = end,
+              ymin = -Inf,
+              ymax = -y_lim,
+              fill = class
+            )
+          ) + labs(fill = "Strand State") + scale_fill_manual(values = manual_colors_ss, drop = FALSE) + new_scale_fill()
+      }
     }
-  }
 
-  # Add bars for true SVs, if available
-  if (!is.null(f_truth)) {
-    message("   * Adding true SVs")
-    local_sim <- simul[CELLS, on = .(sample_cell), nomatch = 0]
-    if (nrow(local_sim) > 0) {
-      plt <- plt +
-        geom_rect(
-          data = local_sim,
-          aes(
-            xmin = start,
-            xmax = end,
-            ymin = y_lim,
-            ymax = Inf,
-            fill = SV_class
+    # Add bars for SV group, if available
+    if (!is.null(f_groups)) {
+      message("   * Adding SV groups")
+      if (nrow(groups) > 0) {
+        plt <- plt +
+          geom_rect(
+            data = groups,
+            aes(
+              xmin = start,
+              xmax = end,
+              ymin = .85 * y_lim,
+              ymax = Inf,
+              fill = group_id
+            )
           )
-        )
-    }
-  }
+        # # Add colors for SV classes
 
-  # Add lines for single cell segmentation, if available
-  # if (background_segment == TRUE) {
-  if (!is.null(f_scsegments)) {
-    message("   * Adding single cell segments")
-    local_scsegments <-
-      scsegments[CELLS, on = .(sample_cell), nomatch = 0]
-    if (nrow(local_scsegments) > 0) {
-      local_scsegments$cat <- rep("dashed", nrow(local_scsegments))
+        # print(manual_colors)
+        manual_colors <-
+          c(
+            manual_colors,
+            setNames(
+              colorRampPalette(brewer.pal(12, "Set2"))(nrow(groups)),
+              groups$group_id
+            )
+          ) # Add colors for SV classes
+        # print(manual_colors)
+      }
+    }
+
+    # Add bars for complex states, if available
+    if (!is.null(f_complex)) {
+      message("   * Adding complex intervals")
+      if (nrow(complex) > 0) {
+        complex$type <- "complex"
+        print(complex)
+        plt <- plt +
+          geom_rect(
+            data = complex,
+            aes(
+              xmin = start,
+              xmax = end,
+              ymin = y_lim,
+              ymax = Inf,
+              fill = type
+            )
+          ) + labs(fill = "Complex event") + scale_fill_manual(values = manual_colors_cx)
+      }
+    }
+
+    message("   * Adding actual W/C counts")
+    plt <- plt +
+      geom_rect(aes(
+        xmin = start,
+        xmax = end,
+        ymin = 0,
+        ymax = -w
+      ), fill = "sandybrown") +
+      geom_rect(aes(
+        xmin = start,
+        xmax = end,
+        ymin = 0,
+        ymax = c
+      ), fill = "paleturquoise4")
+
+
+    # Highlight None bins, if requested
+    none_bins <- local_counts[class == "None"]
+    if (show_none == T && nrow(none_bins) > 0) {
+      message("   * Highlighting None bins")
       plt <- plt +
         geom_segment(
-          data = local_scsegments,
+          data = none_bins,
           aes(
-            x = position,
-            xend = position,
-            y = -Inf,
-            yend = y_lim,
-            linetype = "dashed"
+            x = start,
+            xend = end,
+            y = 0,
+            yend = 0
           ),
-          linetype = "dashed",
-          color = "black"
-        ) + scale_linetype_manual("Single-cell\nsegmentation", values = c("dashed" = 1))
-    }
-  }
-  # }
-
-  # Add bars for strand states, if available
-  if (!is.null(f_strand)) {
-    message("   * Adding strand states")
-    local_strand <-
-      strand[CELLS, on = .(sample_cell), nomatch = 0]
-    if (nrow(local_strand) > 0) {
-      plt <- plt +
-        geom_rect(
-          data = local_strand,
-          aes(
-            xmin = start,
-            xmax = end,
-            ymin = -Inf,
-            ymax = -y_lim,
-            fill = class
-          )
-        ) + labs(fill = "Strand State") + scale_fill_manual(values = manual_colors_ss, drop = FALSE) + new_scale_fill()
-    }
-  }
-
-  # Add bars for SV group, if available
-  if (!is.null(f_groups)) {
-    message("   * Adding SV groups")
-    if (nrow(groups) > 0) {
-      plt <- plt +
-        geom_rect(
-          data = groups,
-          aes(
-            xmin = start,
-            xmax = end,
-            ymin = .85 * y_lim,
-            ymax = Inf,
-            fill = group_id
-          )
+          col = "black",
+          size = 2
         )
-      # # Add colors for SV classes
-
-      # print(manual_colors)
-      manual_colors <-
-        c(
-          manual_colors,
-          setNames(
-            colorRampPalette(brewer.pal(12, "Set2"))(nrow(groups)),
-            groups$group_id
-          )
-        ) # Add colors for SV classes
-      # print(manual_colors)
     }
-  }
-
-  # Add bars for complex states, if available
-  if (!is.null(f_complex)) {
-    message("   * Adding complex intervals")
-    if (nrow(complex) > 0) {
-      complex$type <- "complex"
-      print(complex)
-      plt <- plt +
-        geom_rect(
-          data = complex,
-          aes(
-            xmin = start,
-            xmax = end,
-            ymin = y_lim,
-            ymax = Inf,
-            fill = type
-          )
-        ) + labs(fill = "Complex event") + scale_fill_manual(values = manual_colors_cx)
-    }
-  }
-
-  message("   * Adding actual W/C counts")
-  plt <- plt +
-    geom_rect(aes(
-      xmin = start,
-      xmax = end,
-      ymin = 0,
-      ymax = -w
-    ), fill = "sandybrown") +
-    geom_rect(aes(
-      xmin = start,
-      xmax = end,
-      ymin = 0,
-      ymax = c
-    ), fill = "paleturquoise4")
 
 
-  # Highlight None bins, if requested
-  none_bins <- local_counts[class == "None"]
-  if (show_none == T && nrow(none_bins) > 0) {
-    message("   * Highlighting None bins")
+    message("   * Adding labels, etc.")
+    # print(manual_colors)
     plt <- plt +
-      geom_segment(
-        data = none_bins,
-        aes(
-          x = start,
-          xend = end,
-          y = 0,
-          yend = 0
-        ),
-        col = "black",
-        size = 2
-      )
-  }
+      facet_wrap(~sample_cell, ncol = 1) +
+      ylab("Watson | Crick") + xlab(NULL) +
+      scale_x_continuous(breaks = pretty_breaks(12), labels = format_Mb) +
+      scale_y_continuous(breaks = pretty_breaks(3)) +
+      coord_cartesian(ylim = c(-y_lim, y_lim)) +
 
+      theme_minimal() +
+      theme(
+        panel.spacing = unit(0, "lines"),
+        axis.ticks.x = element_blank(),
+        # strip.background = element_rect(color = "#eeeeee", fill = "#eeeeee"),
+        strip.text = element_text(size = 8),
+        # legend.position = "none"
+        legend.position = "right",
+        legend.key = element_rect(color = "black"),
+        legend.text = element_text(size = 8),
+        legend.title = element_text(size = 10)
+      ) +
+      ggtitle(paste(
+        "Sample:",
+        tools::file_path_sans_ext(basename(f_counts), compression = TRUE),
+        ", chrom:",
+        CHROM,
+        ", Assembly:",
+        assembly
+      ))
 
-  message("   * Adding labels, etc.")
-  # print(manual_colors)
-  plt <- plt +
-    facet_wrap(~sample_cell, ncol = 1) +
-    ylab("Watson | Crick") + xlab(NULL) +
-    scale_x_continuous(breaks = pretty_breaks(12), labels = format_Mb) +
-    scale_y_continuous(breaks = pretty_breaks(3)) +
-    coord_cartesian(ylim = c(-y_lim, y_lim)) +
+    message("   * outputting")
+    print(plt)
+    i <- i + cells_per_page
+  } # while
+  dev.off()
+} # plot_chromosome
 
-    theme_minimal() +
-    theme(
-      panel.spacing = unit(0, "lines"),
-      axis.ticks.x = element_blank(),
-      # strip.background = element_rect(color = "#eeeeee", fill = "#eeeeee"),
-      strip.text = element_text(size = 8),
-      # legend.position = "none"
-      legend.position = "right",
-      legend.key = element_rect(color = "black"),
-      legend.text = element_text(size = 8),
-      legend.title = element_text(size = 10)
-    ) +
-    ggtitle(paste(
-      "Sample:",
-      tools::file_path_sans_ext(basename(f_counts), compression = TRUE),
-      ", chrom:",
-      CHROM,
-      ", Assembly:",
-      assembly
-    ))
-
-  message("   * outputting")
-  print(plt)
-  i <- i + cells_per_page
-} # while
-dev.off()
-# }
+for (k in seq_along(CHROMS)) {
+  plot_chromosome(CHROMS[k], f_outs[k])
+}
 
 
 # plot.SV_calls(

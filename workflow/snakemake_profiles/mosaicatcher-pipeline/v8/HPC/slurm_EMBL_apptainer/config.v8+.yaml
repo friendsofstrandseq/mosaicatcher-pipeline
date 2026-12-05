@@ -8,9 +8,18 @@ default-resources:
   - constraint=''       # SLURM constraints (e.g., specific nodes), empty by default
 
 # Resource overrides for specific rules
+# The postalign_per_cell job group (sort, mark_duplicates, check_sm_tag,
+# index_input_bam) is one SLURM job: Snakemake refuses a group whose members
+# request different string resources, so the constraint applies to all of them.
 set-resources:
+  ashleys_samtools_sort_bam:
+    constraint: "rome"
   ashleys_mark_duplicates:
-    constraint: "rome"  # SLURM constraint specifically for the ashleys_mark_duplicates rule
+    constraint: "rome"
+  check_sm_tag:
+    constraint: "rome"
+  index_input_bam:
+    constraint: "rome"
 
 # Throttling to prevent overloading the scheduler
 max-jobs-per-second: 100           # Maximum number of jobs submitted per second
