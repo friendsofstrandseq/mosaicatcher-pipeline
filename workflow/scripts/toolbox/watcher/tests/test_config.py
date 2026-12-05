@@ -3,7 +3,7 @@
 Run in the Snakemake environment used in production (and in the latest one):
 
     cd workflow/scripts/toolbox/watcher
-    python -m unittest discover -s tests -v
+    python -m unittest discover -s tests -p test_config.py -v
 
 Each test builds a tiny pipeline in a temporary directory and launches it
 through PipelineConfig.execute_pipeline, the code path of `watch` and `rerun`.
@@ -25,7 +25,11 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import snakemake.api as sapi  # noqa: E402
+try:
+    import snakemake.api as sapi  # noqa: E402
+except ImportError:  # the other watcher tests run without Snakemake
+    raise unittest.SkipTest("needs Snakemake")
+
 import yaml  # noqa: E402
 from snakemake.cli import args_to_api, parse_args, parse_config  # noqa: E402
 
@@ -226,18 +230,27 @@ class PipelineTestCase(unittest.TestCase):
 
     def cli_settings(self, extra, profile_file=None):
         """Settings of the equivalent command line (profile config repeated:
-        on the command line --config replaces the profile's config block)."""
+        on the command line --config replaces the profile's config block). Lists
+        are in a configfile; the watcher's rerun triggers are spelled out when
+        the profile sets none."""
         capture = Capture()
         profile_file = profile_file or self.profile_dir / "config.v9+.yaml"
-        profile_config = (yaml.safe_load(profile_file.read_text()) or {}).get("config", {})
+        profile = yaml.safe_load(profile_file.read_text()) or {}
+        profile_config = profile.get("config", {})
+        _, lists = PipelineConfig.split_structured_config(
+            {"reference": "hg38", "samples": ["S1", "S2"]}, str(self.data)
+        )
+        if "rerun-triggers" not in profile:
+            extra = [*extra, "--rerun-triggers", *watcher_config.SAFE_RERUN_TRIGGERS]
         argv = [
             "all", "--profile", str(profile_file.parent),
             "--snakefile", str(self.pipeline / "workflow" / "Snakefile"),
             "--directory", str(self.pipeline),
             "--configfile", str(self.pipeline / "config" / "config.yaml"),
+            *map(str, lists),
             "--show-failed-logs", *extra,
             "--config", *(f"{k}={v}" for k, v in profile_config.items()),
-            "flag=True", "samples=['S1', 'S2']", "reference='hg38'", "unset=",
+            "flag=True", "reference='hg38'", "unset=",
             f"data_location='{self.data}'",
         ]
         with mock.patch.object(sapi.DAGApi, "execute_workflow",
@@ -298,17 +311,19 @@ class ProfileToSettingsTest(PipelineTestCase):
         self.assertTrue(s["output"].show_failed_logs)
 
     def test_config_merge_order(self):
-        """configfile < profile config < watcher overrides < data_location."""
+        """configfile < profile config < watcher overrides < data_location.
+        Lists go to a configfile, never to --config."""
         config = parse_config(self.watcher_settings().settings["config"].config_args)
         self.assertEqual(config["reference"], "hg38")  # override beats profile
         self.assertEqual(config["window"], 100000)  # profile beats configfile
         self.assertIs(config["flag"], True)
-        self.assertEqual(config["samples"], ["S1", "S2"])
+        self.assertNotIn("samples", config)
         self.assertIsNone(config["unset"])
         self.assertEqual(config["data_location"], str(self.data))
         cs = self.watcher_settings().settings["config"]
         self.assertEqual(cs.overwrite_config["window"], 100000)
         self.assertEqual(cs.overwrite_config["reference"], "hg38")
+        self.assertEqual(cs.overwrite_config["samples"], ["S1", "S2"])
 
     def test_nolock(self):
         s = self.watcher_settings(nolock=True).settings
@@ -323,7 +338,8 @@ class ProfileToSettingsTest(PipelineTestCase):
         self.assertEqual(s["resource"].nodes, watcher_config.SAFE_JOBS)
         self.assertEqual(s["resource"].local_cores, watcher_config.SAFE_LOCAL_CORES)
         timespan = s["scheduling_settings"].max_jobs_per_timespan
-        self.assertEqual((timespan.max_jobs, timespan.timespan), (10, 10))
+        self.assertEqual((timespan.max_jobs, timespan.timespan), (100, 1))
+        self.assertEqual({t.name for t in s["dag"].rerun_triggers}, {"MTIME", "INPUT"})
         self.assertEqual(s["remote_execution_settings"].max_status_checks_per_second,
                          watcher_config.SAFE_MAX_STATUS_CHECKS_PER_SECOND)
         self.assertEqual(s["executor_settings"].init_seconds_before_status_checks,
