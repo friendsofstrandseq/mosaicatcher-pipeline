@@ -2,6 +2,8 @@
 
 Run with:  pytest workflow/scripts/utils/provenance_test.py
 (needs pytest and pyyaml; no SLURM, sacct is mocked)
+The tests that run the pipeline (one local rule, no conda, no mail) are skipped
+without snakemake, pandas, snakemake-storage-plugin-http and -fs.
 """
 
 import importlib.util
@@ -14,6 +16,7 @@ from pathlib import Path
 import pytest
 
 UTILS = Path(__file__).resolve().parent
+REPO = UTILS.parents[2]
 
 
 def _load(name):
@@ -151,3 +154,83 @@ def test_other_host_with_finished_slurm_job_is_recovered(tmp_path, sacct, state)
     _start(tmp_path, host=OTHER_HOST, pid=1, slurm_job_id="4242")
     _assert_recovered(tmp_path)
     assert any("4242" in cmd for cmd in sacct.calls)
+
+
+# ------------------------------------- status of a run with missing outputs (#172)
+
+SAMPLE = "SAMPLE"
+
+
+@pytest.fixture
+def data(tmp_path):
+    for module in (
+        "snakemake",
+        "pandas",
+        "snakemake_storage_plugin_http",
+        "snakemake_storage_plugin_fs",
+    ):
+        pytest.importorskip(module)
+    bam = tmp_path / SAMPLE / "bam"
+    bam.mkdir(parents=True)
+    for i in range(1, 7):
+        (bam / "CELL{}.sort.mdup.bam".format(i)).touch()
+    return tmp_path
+
+
+def _final_outputs(data):
+    """get_final_output() with the default config."""
+    sample = data / SAMPLE
+    envs = ("mc_base", "rtools", "mc_bioinfo_tools")
+    return [sample / "plots" / "final_results" / "{}.txt".format(SAMPLE)] + [
+        sample / "config" / "conda_export" / "{}.yaml".format(e) for e in envs
+    ]
+
+
+def _run_save_config(data):
+    """A run that Snakemake reports as successful: it only (re)writes the saved
+    config, which is also one of the final outputs."""
+    target = data / SAMPLE / "config" / "config.yaml"
+    out = subprocess.run(
+        [sys.executable, "-m", "snakemake", "--cores", "1", "--nolock"]
+        + ["--configfile", "config/config.yaml"]
+        + ["--config", "data_location={}".format(data), "email="]
+        + ["--forcerun", "save_config", "--", str(target)],
+        cwd=REPO,
+        env=dict(os.environ, LC_CTYPE="en_US.UTF-8", PYTHONDONTWRITEBYTECODE="1"),
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert out.returncode == 0, out.stderr[-3000:]
+    pdir = Path(prov.provenance_dir(str(data / SAMPLE)))
+    return _lines(data / SAMPLE)[-1], json.loads((pdir / prov.MANIFEST).read_text())
+
+
+def test_run_with_all_final_outputs_is_a_success(data):
+    for path in _final_outputs(data):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    record, manifest = _run_save_config(data)
+    assert record["status"] == "success"
+    assert "missing_outputs" not in record
+    assert (
+        manifest["last_successful_invocation"]["invocation_id"]
+        == record["invocation_id"]
+    )
+
+
+def test_run_with_missing_final_outputs_is_not_a_success(data):
+    final, *others = _final_outputs(data)
+    for path in [final] + others:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    complete, _ = _run_save_config(data)
+    final.unlink()
+    record, manifest = _run_save_config(data)
+    assert record["status"] == "incomplete"
+    assert record["missing_outputs"] == [str(final)]
+    assert manifest["last_invocation"]["status"] == "incomplete"
+    assert (
+        manifest["last_successful_invocation"]["invocation_id"]
+        == complete["invocation_id"]
+    )

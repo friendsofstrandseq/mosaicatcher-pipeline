@@ -27,7 +27,9 @@ Disable with `--config provenance=False`.
 | dry-run, `--lint`, `list_commands`, SLURM job processes | nothing |
 | error before the first job (DAG, missing input, version stamp check) | nothing: no job ran on the folder |
 
-Statuses: `success`, `error` (at least one job failed), `interrupted` (Ctrl-C,
+Statuses: `success`, `incomplete` (Snakemake reported success but final outputs
+are missing, the check of the notification e-mail (#172); they are listed in
+`missing_outputs`), `error` (at least one job failed), `interrupted` (Ctrl-C,
 SIGTERM/`scancel` of the Snakemake process, or killed), `nothing_to_be_done`.
 
 A provenance problem never stops a run: it is logged as a warning
@@ -110,7 +112,7 @@ invocation; the outputs of `manifest.json` as `File` entities.
 | `run_id` | root `Dataset` `identifier` (`urn:uuid:<run_id>`) |
 | `invocation_id` | `@id` of the workflow `CreateAction` (`#<invocation_id>`); `OrganizeAction` of the engine with `result` → that action (Provenance Run Crate) |
 | `start` / `end` | `CreateAction` `startTime` / `endTime` |
-| `status` | `actionStatus`: `success`, `nothing_to_be_done` → `http://schema.org/CompletedActionStatus`; `error`, `interrupted` → `FailedActionStatus` (+ `error`) |
+| `status` | `actionStatus`: `success`, `nothing_to_be_done` → `http://schema.org/CompletedActionStatus`; `error`, `interrupted`, `incomplete` → `FailedActionStatus` (+ `error`) |
 | `agent.user` | `agent` → `Person` (`#user-<name>`, ORCID when known) |
 | `agent.host`, `slurm_job_id` | `PropertyValue` in `CreateAction` `environment` |
 | `engine.snakemake` | `OrganizeAction` `instrument` → `SoftwareApplication` `#snakemake`, `version` |
