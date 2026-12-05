@@ -198,6 +198,29 @@ def environment():
     return {"user": getpass.getuser(), "host": socket.getfqdn(), "pid": os.getpid()}
 
 
+# scp-like "[user[:password]@]host:path": the userinfo ends at the "@" that is
+# followed by "host:".
+SCP_USERINFO = re.compile(r"^(\[?)[^/]*@(?=(?:\[[^\]/]*\]|[^/@:\[\]]+)(?::\d+\])?:)")
+
+
+def strip_userinfo(url):
+    """Git remote URL without user, password or token, for scheme://,
+    helper::scheme:// and scp-like forms. Local paths are unchanged. None if
+    the credentials cannot be told apart from the rest."""
+    if not url:
+        return url
+    if "://" not in url:
+        return SCP_USERINFO.sub(r"\1", url)
+    scheme, rest = url.split("://", 1)
+    authority, slash, path = rest.partition("/")
+    authority = authority.rsplit("@", 1)[-1]
+    # A "/" left unencoded in a password cuts the authority at "user:pass".
+    port = re.search(r":([^:\]]*)$", authority)
+    if port and not port.group(1).isdigit() and "@" in path:
+        return None
+    return scheme + "://" + authority + slash + path
+
+
 def git_info(repo_dir):
     """Version-control state of the pipeline code (no write in the repo).
 
@@ -240,7 +263,7 @@ def git_info(repo_dir):
         "modified_files": modified,
         "tag": tag,
         "branch": run(base + ["rev-parse", "--abbrev-ref", "HEAD"]),
-        "remote": run(base + ["config", "--get", "remote.origin.url"]),
+        "remote": strip_userinfo(run(base + ["config", "--get", "remote.origin.url"])),
     }
 
 

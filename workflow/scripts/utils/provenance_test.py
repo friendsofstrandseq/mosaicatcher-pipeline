@@ -51,12 +51,16 @@ def _start(sample, host=None, pid=None, slurm_job_id=None):
 
 
 def _running_files(sample):
-    return sorted(os.listdir(os.path.join(prov.provenance_dir(str(sample)), ".running")))
+    return sorted(
+        os.listdir(os.path.join(prov.provenance_dir(str(sample)), ".running"))
+    )
 
 
 def _lines(sample):
     path = Path(prov.provenance_dir(str(sample))) / prov.INVOCATIONS
-    return [json.loads(l) for l in path.read_text().splitlines()] if path.exists() else []
+    return (
+        [json.loads(l) for l in path.read_text().splitlines()] if path.exists() else []
+    )
 
 
 def _assert_left_alone(sample):
@@ -154,6 +158,49 @@ def test_other_host_with_finished_slurm_job_is_recovered(tmp_path, sacct, state)
     _start(tmp_path, host=OTHER_HOST, pid=1, slurm_job_id="4242")
     _assert_recovered(tmp_path)
     assert any("4242" in cmd for cmd in sacct.calls)
+
+
+# --------------------------------------------- credentials of the recorded remote
+
+
+@pytest.mark.parametrize(
+    "url, recorded",
+    [
+        ("https://oauth2:TOKEN@host.org/o/r.git", "https://host.org/o/r.git"),
+        ("https://TOKEN@host.org/o/r.git", "https://host.org/o/r.git"),
+        ("http://user:p@ss@host.org:8080/o/r", "http://host.org:8080/o/r"),
+        ("https://user:pa/ss@host.org/o/r", None),  # unencoded: not separable
+        ("ssh://git@host.org:22/o/r.git", "ssh://host.org:22/o/r.git"),
+        ("git+ssh://u:TOKEN@host.org/o/r", "git+ssh://host.org/o/r"),
+        ("hg::https://u:TOKEN@host.org/o/r", "hg::https://host.org/o/r"),
+        ("git@github.com:o/r.git", "github.com:o/r.git"),
+        ("u:TOKEN@host.org:o/r.git", "host.org:o/r.git"),
+        ("git@[::1]:o/r.git", "[::1]:o/r.git"),
+        ("[git@host.org:2222]:o/r", "[host.org:2222]:o/r"),
+        # nothing to remove
+        ("https://github.com/o/r.git", "https://github.com/o/r.git"),
+        ("https://host.org:8080/o/r@v2", "https://host.org:8080/o/r@v2"),
+        ("https://[::1]:8080/o/r", "https://[::1]:8080/o/r"),
+        ("host.org:o/r@v2.git", "host.org:o/r@v2.git"),
+        ("/home/user@domain.org/r.git", "/home/user@domain.org/r.git"),
+        ("../user@domain.org/r", "../user@domain.org/r"),
+        ("file:///home/user@domain.org/r", "file:///home/user@domain.org/r"),
+        (None, None),
+    ],
+)
+def test_strip_userinfo(url, recorded):
+    assert prov.strip_userinfo(url) == recorded
+
+
+def test_git_info_records_the_remote_without_credentials(tmp_path):
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(git + ["init", "-q"], check=True)
+    subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "x"], check=True)
+    url = "https://oauth2:TOKEN@host.org/o/r.git"
+    subprocess.run(git + ["remote", "add", "origin", url], check=True)
+    info = prov.git_info(str(tmp_path))
+    assert info["remote"] == "https://host.org/o/r.git"
+    assert "TOKEN" not in json.dumps(info)
 
 
 # ------------------------------------- status of a run with missing outputs (#172)
