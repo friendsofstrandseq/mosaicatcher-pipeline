@@ -40,6 +40,12 @@ the workflow goes through the following steps:
 - Output files documentation
 - Development guides (version management, releases, pre-commit hooks)
 
+**Configuration options:** list them, grouped by category with defaults and usage examples, with:
+
+```bash
+snakemake --cores 1 --configfile config/config.yaml --config list_commands=True --dry-run
+```
+
 ## 💂‍♂️ Authors (alphabetical order)
 
 - Ashraf Hufash
