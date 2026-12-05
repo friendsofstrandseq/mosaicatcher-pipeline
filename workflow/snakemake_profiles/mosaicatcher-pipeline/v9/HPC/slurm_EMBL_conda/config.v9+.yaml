@@ -183,7 +183,6 @@ report-stylesheet: "workflow/report/custom-stylesheet.css" # Custom stylesheet f
 # chromosome one after another in a single SLURM job. bgzip + tabix of the
 # per-chromosome StrandPhaseR VCFs take < 1 min each (sacct, Nov 2026) but cost
 # two queue waits: chained, 23 SLURM jobs per plate instead of 46.
-# (run_strandphaser_per_chrom cannot join: bgzip replaces its VCF output.)
 # Not configured here on purpose: packs (the same rule for several cells in one
 # job, --group-components). Snakemake <= 9.27 grows packs at every DAG update
 # (5 -> 25 cells measured), and with the SLURM plugin the members run one after
