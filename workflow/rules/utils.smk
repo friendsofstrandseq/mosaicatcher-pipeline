@@ -104,8 +104,10 @@ rule compress_indiv_strandphaser_vcf:
     resources:
         mem_mb=get_mem_mb,
         runtime=lambda wc, attempt: 30 * attempt,
+    # -c keeps the input: the EMBL profiles chain this rule with the tabix one,
+    # and a retry of the chain starts again here.
     shell:
-        "bgzip {input.vcf} > {log} 2>&1"
+        "bgzip -c {input.vcf} > {output.vcf} 2> {log}"
 
 
 rule index_indiv_strandphaser_vcf:
