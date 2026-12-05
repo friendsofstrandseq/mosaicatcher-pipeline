@@ -33,11 +33,13 @@ Disable with `--config provenance=False`.
 |---|---|
 | run that executes jobs | `.running/<id>.json` at `onstart`, then one line in `invocations.jsonl` at `onsuccess` / `onerror` |
 | "Nothing to be done" | one line, `status: nothing_to_be_done` (no handler runs: a log handler catches the message) |
-| process killed (SIGKILL, node failure, out of memory) | the next invocation turns the left `.running/<id>.json` into a line with `status: interrupted`, `end: null`, `recovered_by` |
+| process killed (SIGKILL, node failure, out of memory) | the next invocation that can prove the process is gone turns the left `.running/<id>.json` into a line with `status: interrupted`, `end: null`, `recovered_by`. Proof: on the same host, no process with its pid; on another host, `sacct` reports the end of the SLURM job that ran it on that node. Without proof (e.g. a controller on another login node) the file stays |
 | dry-run, `--lint`, `list_commands`, SLURM job processes | nothing |
 | error before the first job (DAG, missing input, version stamp check) | nothing: no job ran on the folder |
 
-Statuses: `success`, `error` (at least one job failed), `interrupted` (Ctrl-C,
+Statuses: `success`, `incomplete` (Snakemake reported success but final outputs
+are missing, the check of the notification e-mail (#172); they are listed in
+`missing_outputs`), `error` (at least one job failed), `interrupted` (Ctrl-C,
 SIGTERM/`scancel` of the Snakemake process, or killed), `nothing_to_be_done`.
 
 A provenance problem never stops a run: it is logged as a warning
@@ -73,7 +75,7 @@ One line per invocation (`schema_version` 0.1.0). Main fields:
 | `status`, `start`, `jobs_start`, `end`, `duration_s` | `start`: Snakefile parsing; `jobs_start`: `onstart` |
 | `sample`, `samples`, `data_location` | this folder, all samples of the invocation |
 | `agent` | user, host, pid; `slurm_job_id` when Snakemake itself runs in a SLURM job |
-| `pipeline` | `version` (VERSION file), `commit`, `describe`, `tag`, `dirty`, `modified_files`, `dirty_ignored_files`, `branch`, `remote`, `path` |
+| `pipeline` | `version` (VERSION file), `commit`, `describe`, `tag`, `dirty`, `modified_files`, `dirty_ignored_files`, `branch`, `remote` (without the credentials of its URL), `path` |
 | `engine` | Snakemake, Python and Snakemake plugin versions |
 | `launcher` | `type` (`snakemake-cli` or `watcher`), `argv`, `cwd`, `profile` |
 | `settings` | effective settings as Snakemake resolved them (CLI, profile or Python API): `configfiles`, `config_overrides` (`--config`), `software_deployment`, `conda_prefix`, `apptainer_prefix`, `apptainer_args`, `executor`, `targets`, `forcerun`, `rerun_triggers`, `keep_going`, `retries`, `cores`, `jobs`, `default_resources` |
@@ -126,7 +128,7 @@ invocation; the outputs of `manifest.json` as `File` entities.
 | `run_id` | root `Dataset` `identifier` (`urn:uuid:<run_id>`) |
 | `invocation_id` | `@id` of the workflow `CreateAction` (`#<invocation_id>`); `OrganizeAction` of the engine with `result` → that action (Provenance Run Crate) |
 | `start` / `end` | `CreateAction` `startTime` / `endTime` |
-| `status` | `actionStatus`: `success`, `nothing_to_be_done` → `http://schema.org/CompletedActionStatus`; `error`, `interrupted` → `FailedActionStatus` (+ `error`) |
+| `status` | `actionStatus`: `success`, `nothing_to_be_done` → `http://schema.org/CompletedActionStatus`; `error`, `interrupted`, `incomplete` → `FailedActionStatus` (+ `error`) |
 | `agent.user` | `agent` → `Person` (`#user-<name>`, ORCID when known) |
 | `agent.host`, `slurm_job_id` | `PropertyValue` in `CreateAction` `environment` |
 | `engine.snakemake` | `OrganizeAction` `instrument` → `SoftwareApplication` `#snakemake`, `version` |
