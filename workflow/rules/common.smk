@@ -1102,15 +1102,17 @@ def notify_by_mail(status, log, note=None):
         )
 
 
+def missing_final_outputs():
+    """Snakemake can end successfully although restarted jobs were never
+    resubmitted (issue #172): the targets to look at before announcing or
+    recording success."""
+    if config.get("ashleys_pipeline") and config.get("ashleys_pipeline_only"):
+        return []
+    return make_log_useful.missing_outputs(get_final_output())
+
+
 def onsuccess_fct(log):
-    # Snakemake can end successfully although restarted jobs were never
-    # resubmitted (issue #172): look at the targets before announcing success.
-    ashleys_only = config.get("ashleys_pipeline") and config.get(
-        "ashleys_pipeline_only"
-    )
-    missing = (
-        [] if ashleys_only else make_log_useful.missing_outputs(get_final_output())
-    )
+    missing = missing_final_outputs()
     if missing:
         notify_by_mail(
             "ERROR",
