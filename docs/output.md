@@ -155,3 +155,21 @@ Columns:
 | 13     | llr_to_ref            | Highest Likelihood ratio value                                                      |
 | 14     | llr_to_2nd            | **2nd** Highest Likelihood ratio value                                              |
 | 15     | af                    | SV allelic frequency                                                                |
+
+## Provenance (`config/provenance/`)
+
+Each sample folder records every Snakemake invocation run on it, written at the
+start and end of the run (no extra job):
+
+| file | content |
+|---|---|
+| `config/provenance/invocations.jsonl` | one JSON line per invocation: status, times, user/host, pipeline version and commit, Snakemake and plugin versions, command and effective settings, container image and digest, conda envs, reference, cell-selection settings, config changes, jobs per rule (and SLURM usage per rule) |
+| `config/provenance/manifest.json` | current state: `run_id`, last and last successful invocation, software, reference, key outputs with size, mtime and sha256 of the small tables |
+| `config/provenance/config/<sha12>.yaml` | effective configuration of each distinct invocation config |
+| `config/provenance/envs/<hash>.txt` | packages of the host conda environments |
+
+`config/config.yaml` and the configuration section of `config/run_summary.txt`
+are written once and are not refreshed when a later run changes the
+configuration (#143): the effective configuration of each run is the
+`config_file` of its line in `invocations.jsonl`. Format and mapping to
+Workflow Run RO-Crate: [provenance.md](provenance.md).
