@@ -51,10 +51,6 @@ MosaiCatcher v2 is a `Snakemake <https://snakemake.github.io>`__ pipeline that a
 * Reference genome selected: {{ snakemake.config["reference"] }}
 * Reference FASTA file: {{ snakemake.config["references_data"][snakemake.config["reference"]]["reference_file_location"] }}
 
-**Other options**
-
-* Split QC plot into individual files: {{ snakemake.config["split_qc_plot"] }}
-
 
 MosaiCatcher git repository: https://github.com/friendsofstrandseq/mosaicatcher-pipeline
 
