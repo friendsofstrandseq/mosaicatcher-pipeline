@@ -25,6 +25,24 @@ jobs:
         run: |
           pixi run -e format format
 
+  Unit-tests-GC:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Create the strandtools environment
+        uses: mamba-org/setup-micromamba@v3
+        with:
+          environment-file: workflow/envs/strandtools.yaml
+          create-args: pytest
+          cache-environment: true
+
+      - name: Test the strandtools GC correction wrapper
+        shell: bash -el {0}
+        run: |
+          python -m pytest -v workflow/scripts/GC/test_GC_correction.py
+
   Linting:
     runs-on: ubuntu-latest
     needs: Formatting
