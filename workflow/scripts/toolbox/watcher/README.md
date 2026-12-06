@@ -181,6 +181,13 @@ With `--parallel-runs N` (N > 1) the watcher works on up to N runs at once. Each
 - Run statuses: `detected` → `stable` → `reorganized` → `running` → `completed` | `failed`, plus `skipped` (no Strand-seq plate) and `preexisting` (destination existed, incomplete)
 - Crash recovery: stale `running` runs are retried on restart
 
+## Provenance
+
+Each launch is recorded by the pipeline in `<data_location>/<sample>/config/provenance/`
+(`docs/provenance.md`). With the Python API Snakemake sees no command line, so the
+watcher exports `MOSAICATCHER_LAUNCHER=watcher` and `MOSAICATCHER_PROFILE=<profile path>`;
+the effective settings (config, deployment, executor) are read from Snakemake itself.
+
 ## Tests
 
 ```bash

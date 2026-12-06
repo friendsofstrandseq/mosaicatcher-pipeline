@@ -375,6 +375,12 @@ class PipelineConfig:
             self.profile_path,
         )
 
+        # Recorded by the pipeline's provenance (workflow/rules/provenance.smk):
+        # with the Python API, sys.argv is the watcher's command line and the
+        # profile is not visible to Snakemake.
+        os.environ["MOSAICATCHER_LAUNCHER"] = "watcher"
+        os.environ["MOSAICATCHER_PROFILE"] = str(self.profile_path)
+
         # A dry run submits nothing: it does not need a run slot.
         max_runs = 0 if dry_run else self.max_concurrent_runs
         with run_slot(self.run_slots_dir, max_runs), SnakemakeApi(

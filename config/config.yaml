@@ -95,6 +95,12 @@ allow_empty_phasing: False
 # previous one kept in config/pipeline_version.history).
 allow_version_change: False
 
+# Record each Snakemake invocation in <sample>/config/provenance/
+# (invocations.jsonl, manifest.json, effective config): versions, commit,
+# container, conda envs, references, settings, jobs per rule. Written by the
+# start/end handlers of the main process, no extra job. See docs/provenance.md.
+provenance: True
+
 # --------------------------------------------------------
 # GENECORE Configuration
 # --------------------------------------------------------
