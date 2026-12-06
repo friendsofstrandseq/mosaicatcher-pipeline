@@ -67,7 +67,10 @@ makeSVCallSimple <- function(probs, llr_thr = 1, use.pop.priors = FALSE, use.hap
   print(probs)
 
   # order the different haplotype states based on their posterior prob. (nb_hap_pp)
-  # and keep only the two most likely states
+  # and keep only the two most likely states.
+  # Ties (equal posteriors, e.g. symmetric h1/h2 states) are broken at random:
+  # fixed seed so that the same input always gives the same calls.
+  set.seed(1)
   probs[,
     rank := frank(-nb_hap_pp, ties.method = "random"), # random should never allow ties to get the same rank!
     by = .(chrom, start, end, sample, cell)

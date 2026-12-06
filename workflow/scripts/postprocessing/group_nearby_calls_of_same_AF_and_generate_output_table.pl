@@ -1,5 +1,6 @@
 #!/usr/bin/perl -w
 use strict;
+use Digest::MD5 qw(md5_hex);
 
 
 my $min_AF_for_grouping =0.03;
@@ -14,7 +15,7 @@ if (!$ARGV[0]) {
 }
 
 #--- read input file
-my (%MAIN_HAP, %PASS_FAIL, %Sv_call_haplotype, %Num_bins, %Group_ID, %STARTs, %ENDs, %SV_TYPEs, %CELLs, %AFs, %SEEN, %averaged_AF, %MAIN_SV_TYPE, %Llr_to_2nds, %Llr_to_refs);
+my (%MAIN_HAP, %PASS_FAIL, %Sv_call_haplotype, %Num_bins, %Group_ID, %STARTs, %ENDs, %SV_TYPEs, %CELLs, %AFs, %SEEN, %averaged_AF, %MAIN_SV_TYPE, %Llr_to_2nds, %Llr_to_refs, %Segment_key);
 print STDERR "Reading $input_file...\n";
 open FH, "$input_file" or die;
 while (<FH>) {
@@ -26,6 +27,7 @@ while (<FH>) {
 	unless ($SEEN{$chrom}{$start}) {
 		push (@{$STARTs{$chrom}}, $start);
         	push (@{$ENDs{$chrom}}, $end);
+		$Segment_key{$chrom}{$start}="$sample:$chrom:$start-$end";
 		$SEEN{$chrom}{$start}=1;
 	}
         push (@{$PASS_FAIL{$chrom}{$start}}, $passfail); 
@@ -49,29 +51,36 @@ foreach my $chrom (sort keys %STARTs) {
 	}
 }
 
+#-- majority vote with a deterministic, label-neutral tie-break.
+# Perl randomises the order of `keys %hash` in each process: sorting the keys on
+# the count alone picked a random winner among equally frequent values, so the
+# consensus SV type/haplotype (and the grouping that compares SV types) changed
+# from run to run. Ties are now ordered by the MD5 of (sample, segment, value):
+# the same input always gives the same winner, and over many segments no value is
+# preferred. llr_to_ref is not used: it is not comparable between SV types.
+sub majority {
+	my ($segment, @values) = @_;
+	my %count_abundance;
+	$count_abundance{$_}++ foreach @values;
+	my ($main) = sort {
+		$count_abundance{$b} <=> $count_abundance{$a}
+		or md5_hex("$segment:$a") cmp md5_hex("$segment:$b")
+	} keys %count_abundance;
+	return $main;
+}
+
 #-- define majority SV type (haplotype-independent)
 foreach my $chrom (sort keys %STARTs) {
 	for (my $i=0; $i<@{$STARTs{$chrom}}; $i++) {
-		my (%count_abundance, $main_SV_type);
-		foreach my $callname (@{$SV_TYPEs{$chrom}{$STARTs{$chrom}[$i]}}) {
-			$callname =~ s/_h[12]//;
-			#print STDERR "$callname\n";
-			$count_abundance{$callname}++;
-		}
-		($main_SV_type) = sort {$count_abundance{$b}<=>$count_abundance{$a}} keys %count_abundance;
-		$MAIN_SV_TYPE{$chrom}{$STARTs{$chrom}[$i]} = $main_SV_type;	
+		my @callnames = map { (my $c = $_) =~ s/_h[12]//; $c } @{$SV_TYPEs{$chrom}{$STARTs{$chrom}[$i]}};
+		$MAIN_SV_TYPE{$chrom}{$STARTs{$chrom}[$i]} = &majority($Segment_key{$chrom}{$STARTs{$chrom}[$i]}, @callnames);
 	}
 }
 
 #-- define majority haplotype
 foreach my $chrom (sort keys %STARTs) {
         for (my $i=0; $i<@{$STARTs{$chrom}}; $i++) {
-                my (%count_abundance, $main_hap);
-                foreach my $hapname (@{$Sv_call_haplotype{$chrom}{$STARTs{$chrom}[$i]}}) {
-                        $count_abundance{$hapname}++;
-                }
-                ($main_hap) = sort {$count_abundance{$b}<=>$count_abundance{$a}} keys %count_abundance;
-                $MAIN_HAP{$chrom}{$STARTs{$chrom}[$i]} = $main_hap;
+                $MAIN_HAP{$chrom}{$STARTs{$chrom}[$i]} = &majority($Segment_key{$chrom}{$STARTs{$chrom}[$i]}, @{$Sv_call_haplotype{$chrom}{$STARTs{$chrom}[$i]}});
         }
 }
 
